@@ -1,0 +1,5 @@
+# Forces `cargo build` to the Windows target by default. The crate also
+# supports Linux (see src/globals.rs cfg branches) - build that side with
+# `cargo build --target i686-unknown-linux-gnu`, which overrides this.
+[build]
+target = "i686-pc-windows-msvc"

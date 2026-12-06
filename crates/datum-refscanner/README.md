@@ -1,0 +1,401 @@
+# datum-refscanner
+
+Experimental BYOND 516 refscanner for tgstation hard-delete diagnostics.
+Every table it reads resolves on Windows 516.1669..=1689 and Linux
+516.1659..=1689.
+Builds and runs on both Windows (`datum_refscanner.dll`) and Linux
+(`libdatum_refscanner.so`); `refscanner.dm` picks the right filename for
+`call_ext()` based on `world.system_type`. The default cargo target is Windows
+(see `.cargo/config.toml`) - build the Linux side with
+`cargo build --target i686-unknown-linux-gnu`.
+
+## Address Resolution
+
+The byondcore/libbyond addresses below are **resolved at runtime** by the
+`byond_scan` crate (recipes in `crates/byond-catalog/src/`, driver in
+`crates/byond-heap/src/symbols.rs`), not hardcoded per build.
+
+- **Scanned by version-bounded signature** (structured disasm off a
+  uniquely-signaturable named accessor; verified live on Windows and offline on
+  Linux through 516.1689): `strings`, `obj_type`, `procdefs`, the `client`
+  table, and `erase_ref` (the hook target). `erase_ref`'s prologue mask wildcards the
+  drifting bytes (the stack frame size on Windows; also the reg-alloc split on
+  Linux) and its first five or six bytes, so it resolves uniquely across the
+  checked span even after byond-tracy has put a jump detour there. The Linux
+  signatures are freshly GCC/ELF-shaped, not ported - the getters are cdecl (stack
+  args) and globals are absolute `ds:[disp32]` (libbyond.so is non-PIC).
+- **Scanned by offset-from-anchor**: the datum, atom-A, atom-B, area, image, and
+  list tables. These have no accessor to signature, so they derive as a constant
+  byte offset from the scanned `obj_type_table` (`Anchor::From` + `Extract::Offset`),
+  guarded at runtime by a `strings`/`procdefs` delta check. Windows 516.1669..=1689
+  (`image`/`list` sit at an older layout on 1659); **Linux 516.1659..=1689** (the
+  far slots held their deltas back to 1659 there). The world-state struct is laid
+  out in the *opposite* order on Linux (count precedes ptr), so the deltas differ in
+  sign and were re-derived from scratch.
+- **Scanned as client struct fields (Windows 516.1669..=1689, Linux
+  516.1659..=1689)**: client `slot_a`, `slot_b`, `world`, and `VarBlock` offsets.
+  The slot recipes anchor on `erase_ref`, arm after the scanned client-table load,
+  then extract `[reg+disp]` operands (`esi` on Windows, `ebx` on Linux); `world`/
+  `VarBlock` use standalone signatures. Both platforms have a field insertion that
+  shifts `slot_b`/`world`/`VarBlock` (+8 each) -
+  Windows at 1684 (`slot_b` +0x8C->+0x94, `world` +0x3CC->+0x3D4, `VarBlock`
+  0xBC->0xC4), Linux at ~1682 (`slot_b`
+  0x6C->0x74, `VarBlock` 0x9C->0xA4, `world` 0x3A4->0x3AC). The extraction indices
+  are invariant across the split, so one recipe set spans it.
+- **Scanned by the global-var-loader signature (Windows 516.1669..=1689, Linux
+  516.1659..=1689)**: `global_values`, `variable_names`, and `global_value_count`.
+  All three anchor on the table loader, which writes them with a byte-identical
+  skeleton; one signature resolves all three by operand index. On Windows their
+  spacing flips at 1682 so they can't be offset-derived from each other; on Linux
+  the layout is the descending mirror (count=gv-8, variable_names=gv-4) with
+  constant spacing, but each still reads from code independently.
+- **Scanned by the suspended-procs signature (Windows 516.1669..=1689, Linux
+  516.1659..=1689)**: `suspended_procs` (front/back/buffer), read in one sequence
+  inside `proc_mark_ready_and_requeue`; one signature resolves front/buffer by
+  operand index and `back` derives as `delta(front, 1)`. That delta is `front+4` on
+  Windows and `front-4` on Linux (the descending descriptor) - the per-platform
+  `COUNT_DELTA` carries the right sign.
+- **Scanned with the census set (Windows and Linux 516.1659..=1689)**:
+  `client_wait_table` and its count, both read off the client-wait half of
+  `count_running_proc_instances`, with the wait registration's prologue as a
+  second, independent match. Like the turf and alist tables, these have no
+  pinned fallback: they resolve by scan or not at all.
+- **Pinned-build fallback** (used only when the running build == 1687 on both
+  platforms, logged via `refscanner_get_debug`). Both catalogs are complete
+  on their ranges - Windows 1669..=1689 and Linux 1659..=1689 - so nothing
+  depends on the fallback alone on either platform.
+
+**Partial support.** Resolution is per-table, not all-or-nothing. A table that
+resolves neither by recipe nor by a matching fallback is marked *unavailable* and
+skipped by the scanner (its zeroed base is never dereferenced) - the scan still
+runs for every table that *did* resolve. The one hard requirement is `erase_ref`
+(the hook target): if it's unavailable, `refscanner_init` fails loudly and the
+hook is not installed. Both platforms resolve every table across their full
+ranges (Windows 1669..=1689, Linux 1659..=1689). Most remaining struct-*field* offsets (datum/atom VarBlocks,
+ExecutionContext, proc instances, entry strides) remain version-bound constants in
+`globals.rs` - those are layout facts, not module addresses. Client layout is the
+exception above because it drifted within the scanned build range on both platforms;
+the client `mob` offset is scanned too even though its value did not drift.
+
+**Newer 516 builds.** A build above a platform recipe's latest exact range is
+attempted as a forward candidate. Each scan unit must separately pass writable
+module-region checks plus semantic instruction/layout witnesses before its
+results are kept. Successful units report `forward_validated`; failed units are
+discarded and become `unavailable`. This is automatic only within BYOND 516.
+BYOND 517 and later remain unsupported until a catalog explicitly opts in.
+
+`call_ext("...", "refscanner_get_coverage")()` returns the coverage map as JSON -
+`{"build":N,"complete":bool,"scanned":[...],"forward_validated":[...],
+"fallback":[...],"unavailable":[...]}` - so a caller can see exactly what a
+partial scan skipped and which units ran beyond the exact catalog. It's static
+per-init, so read it once. When the scan is partial, the human-readable
+`refscanner_get_findings` text also prepends a `#`-prefixed notice line; the
+`refscanner_get_findings_json` array is left unchanged.
+
+## What It Hooks
+
+The DLL hooks `erase_ref(tag, data, refcount)`.
+
+The hook runs a pre-erasure scan, calls BYOND's original `erase_ref`, then runs a
+post-erasure scan:
+
+- pre-erasure findings are reftracker-style owner reports
+- post-erasure findings are refs that survived BYOND's cleanup pass
+- if BYOND returns `clean=1` and post-erasure findings are empty, BYOND found and
+  nulled the reported refs itself
+
+## Storage Covered
+
+The scanner covers:
+
+- global variable values: `global_values`, count `global_value_count`
+- datum VarBlocks: table `datum_table_ptr`, count `datum_table_count`, VarBlock at `datum + 4`.
+  A datum that is itself mid-deletion (refcount `0x70000000` or flag `0x10`) has
+  its VarBlock skipped.
+- atom table A VarBlocks: table `atom_a_table_ptr`, count `atom_a_table_count`, VarBlock at `object + 48`
+- atom table B VarBlocks: table `atom_b_table_ptr`, count `atom_b_table_count`, VarBlock at `object + 48`
+- area VarBlocks (`area + 40`) and image VarBlocks (`image + 8`)
+- **`vis_contents` and `vis_locs`** of objs, mobs and images. These hold
+  refcounted values in a plain value array that has no list id, so they report
+  under the atom's own holder kind with `vis_contents`/`vis_locs` as the var
+  name.
+- client fixed slots (`mob`, the two channel slots, `world`) and client VarBlocks
+- **`client.screen` and `client.images`** of every client. They are their own
+  container inside the client struct, not list-table lists,
+  so a victim held only there used to read "no refs found". Findings report as
+  `client #N` with var name `screen` or `images`, and record no near-misses.
+  The offsets come from the `client_screen_offset` and `client_images_offset`
+  recipes (1659..=1689).
+- turf VarBlocks and `/alist` entries - see "Turf vars and alists" below
+- parked proc frames - see "Sleeping and waiting procs" below
+- **list vector elements**: table `list_table_ptr`, count `list_table_count`, `RawList.vector_part`
+  (dense `Value[length]` array) at `list + 0`, `length` at `list + 12`. Covers plain
+  list elements and the keys of associative lists (both live in the vector array).
+- **list associative values**: `RawList.assoc_part` at `list + 4`, a BST of
+  `AssocNode` entries. The key copy is non-owning because it is already present in the
+  vector part; the value at node `+8` is owning and is scanned for refs.
+- **assoc keys**, in both containers - see below.
+
+`GLOB.foo` values are not stored in a datum VarBlock. `Value(0x0E, 1)` is the
+global-vars namespace; assigning `GLOB.meow_b = victim` writes the victim value
+into the global value array.
+
+### List refs and erasure
+
+BYOND's hard delete **does** null references held inside lists. `erase_ref`
+hands that part to a general walker that goes through every list and alist.
+So a list
+finding the scanner reports before the delete is one BYOND is about to null,
+the same as a datum-var finding, and it should not show up in a post-erasure
+scan.
+
+### Turf vars and alists
+
+Both are scanned. Both hold ordinary refcounted values - a turf var is
+a plain 16-byte `VarArrayEntry` row and `sub_2184B0` calls `inc_ref_count`
+writing it - so if they were skipped, a victim held **only** in a turf var or
+an alist was reported as having no remaining references when it did.
+
+`hook.rs` resolves with `ExtraCatalog::Census`, which costs four extra
+whole-image signature scans once at hook install, and `scanner::run` drives
+`walk_turfs` and `walk_alists` last, after the list-owner BFS has filled
+`list_targets`. Findings surface as the `turf` and `alist` holder kinds;
+`refscanner.dm` renders both through its catch-all arm.
+
+Turf findings carry the map cell as their holder id and no typepath
+(`turf #14732.my_var`), because a turf's type lives on the map cell record
+rather than on the tracking node. Alist findings carry no var name at all -
+an alist entry is keyed, not named - so they render as a bare `alist #7`.
+
+### Assoc keys
+
+Both containers' keys are scanned, in different ways because they store keys
+differently.
+
+An **alist key is an owning reference with no other home** - an alist has no
+vector part, so the BST node's `+0` is the only copy, and the `/alist`
+destructor releases it. It reports as `alist_key`. A scan that skipped it would report a
+datum held *solely* as an alist key as having no remaining references.
+
+A **list key is found by the vector pass** - a `/list` keeps its keys in
+`vector_part` alongside plain elements. It reports as `list_key` rather than
+`element #N`, and that row *replaces* the element row(s) for the same list
+rather than sitting beside it.
+
+The replacement is per-list, not per-slot, and the row carries
+`folded_vector_rows` because of it. `L += D; L += D; L[D] = 1` puts the victim
+in two vector slots behind one tree node, so there is no fact of the matter
+about which slot is "the key". Reporting one row without the count would claim
+one holder where three references live, and in a leak hunt that is the
+dangerous direction - you null the key and the datum still leaks.
+
+### Sleeping and waiting procs
+
+A parked proc lives in one of two places: `suspended_procs` after a `sleep()` or
+`spawn()`, or `client_wait_table` while it waits on an outside reply
+(`input()`, `alert()`, `shell()`, `world.Export`, `byond,await:`). Either way
+one entry is a whole call chain. Only the outermost frame is listed; each copy's
+`parent_context` points down at the callee it was waiting on, and the walk
+follows it to the bottom.
+
+Per frame, the walk reads everything BYOND's own hard delete nulls there, and
+reports it as a `suspended_proc` row with this `field`:
+
+| `field` | What it is | `index` |
+|---|---|---|
+| `usr`, `src`, `dot` | the frame's `usr`, `src` and `.` | - |
+| `arg` | an argument | which one |
+| `local` | a local variable | which one |
+| `loop` | the copy of the list the innermost running `for` loop walks | element |
+| `outer_loop` | the copy an enclosing `for` loop walks, saved while a nested one runs | element |
+| `stack` | a value an expression was halfway through using, e.g. an argument already evaluated while the next one sleeps | slot |
+| `cache`, `cache_key` | BYOND's expression cache, which holds `v` right after `v.foo` | - |
+| `wait_value`, `wait_owner` | a waiting proc's table entry: `input()`'s `in` source, and the client it waits on | - |
+
+A loop copy holds its whole list, including elements the loop already passed,
+and a top-level loop that finished keeps its copy until the next loop in the
+same proc starts. Two-turf `block()` loops are skipped: their "copy" is a block
+of counters, not values. The loop's type filter is not read either, since
+BYOND only ever stores a type path or a number there.
+
+### Not yet covered
+
+Every holder below is one BYOND's own hard delete finds and nulls, so
+missing it does not hide a leak. It makes the pre-erasure report incomplete: a
+victim held only there reads as "no refs found" before the delete.
+
+- **The running call chain**, including the proc that called `del()`. Skipped
+  on purpose: `test/tests/negative.dm` relies on it as a reference the scanner
+  never sees. That covers `proc_queue_head` too: it only holds state for native
+  calls still on the stack (a built-in proc's arguments, a `Move()` in
+  progress), never a parked proc.
+
+Two narrower gaps, where the victim is still reported:
+
+- **Alists are one hop only.** An alist holding the victim, or holding a
+  leaking list, is reported. A list or var holding *that alist* is not: the
+  owner BFS walks `list_table_ptr` ids, and alist ids are a separate id space.
+- `byond-memprofile` does not count alist keys as owners, so it
+  under-attributes retained bytes for a datum held only that way. Same blind
+  spot, different crate.
+
+Not checked either way: builtin types with their own tables (`/callee`,
+`/regex`, `/savefile`, `/database`, particles, filters), an image's own `loc`
+value, and the separate atom list scan `erase_ref` runs outside its main walker.
+A holder
+BYOND's scan also misses is the kind that really leaks, and the post-erasure
+scan cannot see it either, because it walks the same tables.
+
+## List-Owner Resolution
+
+While scanning list contents for the victim, the scanner also records list-to-list edges
+from vector slots and associative values. It then expands owner lists from that prebuilt
+edge list instead of rescanning the full list table once per BFS hop.
+
+After finding the transitive set of lists that hold the victim, the scanner scans
+VarBlocks and global values looking for `tag=15` (list) Values that point at one of
+those lists. These appear as `list_owner` findings and let you immediately see which
+datum variable or global holds the offending list.
+
+A parked proc's frame gets the same treatment, under its own
+`suspended_proc_list_owner` kind rather than `list_owner`: the row keeps the proc
+path, source file, line, field and index that a direct suspended-proc finding
+carries, which a `list_owner` row has nowhere to put.
+
+## Arming Model
+
+The hook is intentionally one-shot gated. `refscanner_init` installs the hook,
+but normal `erase_ref` calls pass through with only an atomic flag check.
+
+Call `refscanner_arm` immediately before the delete you want to inspect. The
+next `erase_ref` call consumes the arm flag and performs the full scan. Calling
+`refscanner_clear` also disarms the scanner.
+
+For a hard delete in a real game, scan before the delete instead:
+`refscanner_scan_now(thing)` (export `refscanner_scan_now`, one argument, a
+`"\ref[thing]"` string) runs the same scan on the live object and fills the
+same findings buffer, with no hook involved. The arm path misses two cases
+that it does not:
+
+- **Another erase takes the arm.** `erase_ref` runs for every free, not only
+  hard deletes, and the arm goes to the first call after it.
+- **An atom's contents are already gone.** BYOND deletes an obj or mob's
+  contents before that atom's own `erase_ref` runs, so an item inside it that
+  points back at it (an organ's `owner`) is freed before the hook can see it.
+  Deleting a mob in that shape fires the hook for the item, not the mob
+  (516.1687 W, measured).
+
+`test/tests/scan_now.dm` covers the second case. The live scan still skips the
+running call chain, the same as the hooked one.
+
+This matters because a full scan is large. A tgstation test world scanned:
+
+- 53,865 global slots
+- 477,639 datum vars
+- 174,839 atom-A vars
+- 10,662 atom-B vars
+
+The first scan in a process may visibly lag from cold code/data pages plus debug
+output. Subsequent scans can be much less noticeable, but the scanner should not
+be left armed or run for unrelated hard deletes.
+
+## Typepath Resolution
+
+For datum and atom findings, the output includes the holder's DM typepath resolved
+at scan time from `obj_type_table` (flat array of prototypes, 152 bytes each on
+Windows and 148 on Linux, `+0` = StringId). Atom structs expose their ObjTypepath index at `+64` for both
+obj (atom table A) and mob (atom table B).
+
+Global var findings have no typepath and omit the field.
+
+Text output:
+```
+holder_kind=datum holder_id=66064 typepath=/datum/refholder var_name=held_ref
+holder_kind=global_var holder_id=1253 var_name=GLOB.meow_b
+holder_kind=list list_id=42 index=0 length=3 ref_count=1
+list_owner holder_kind=global_var holder_id=1253 var_name=GLOB.held_list list_id=42
+list_owner holder_kind=list holder_id=99 index=2 list_id=42
+list_owner holder_kind=list holder_id=100 assoc_value key="roomnumber" list_id=99
+holder_kind=suspended_proc_list_owner proc_id=812 proc_name=/proc/do_the_thing filename=code/foo.dm line=41 field=arg index=2 list_id=42
+```
+
+JSON output:
+```json
+[
+  {"holder_kind":"datum","holder_id":66064,"typepath":"/datum/refholder","var_name":"held_ref"},
+  {"holder_kind":"global_var","holder_id":1253,"var_name":"GLOB.meow_b"},
+  {"holder_kind":"list","list_id":42,"index":0,"length":3,"ref_count":1},
+  {"holder_kind":"list_owner","owner_kind":"global_var","holder_id":1253,"var_name":"GLOB.held_list","list_id":42},
+  {"holder_kind":"list_owner","owner_kind":"list","holder_id":99,"index":2,"list_id":42},
+  {"holder_kind":"list_owner","owner_kind":"list","holder_id":100,"slot":"assoc_value","key":"roomnumber","key_tag":6,"key_data":456,"list_id":99},
+  {"holder_kind":"suspended_proc_list_owner","proc_id":812,"proc_name":"/proc/do_the_thing","filename":"code/foo.dm","line":41,"field":"arg","index":2,"list_id":42}
+]
+```
+
+## Testing
+
+`test/` is a live-BYOND fixture, modeled on dmeow's harness: it builds
+the cdylib, compiles the real `refscanner.dm` shim with `dm.exe`, and runs
+leak scenarios under a real DreamDaemon. Scenarios cover datum, obj, mob and
+global vars, turf vars, list elements, nested list owners, list assoc values,
+list keys, alist keys, and a sleeping proc holding the victim through each of:
+a local, a list in a local, an argument, a callee's argument, a loop copy, an
+outer loop copy, the operand stack and the expression cache. One more parks a
+proc on `shell()` so it lands in the client-wait table. `refscanner_scan_now`
+is checked on a mob held only by an item in its own contents.
+
+`cache_key`, `wait_value` and `wait_owner` are covered by the fake-heap unit
+tests only.
+
+No live scenario covers area vars, image vars, alist values, `vis_contents` or
+`vis_locs`; unit tests over a fake heap, here and in `byond-heap`, are their
+only check.
+Clients have neither: a headless DreamDaemon has no connected client to hang
+one on. `client.screen` and `client.images` were checked by hand instead, with
+a throwaway world and a hidden client from `seeker-ctl` on 516.1687, Windows
+and Linux: `scan_now` on an obj in `client.screen` and an image in
+`client.images` reported `client #0` with var `screen` and `images`, and an obj
+held by nothing reported nothing. A scanner built without the walk reported
+nothing for the first two.
+
+```bash
+pwsh -NoProfile -File run_tests.ps1
+```
+
+```bash
+cd crates/datum-refscanner && ./run_tests.sh
+```
+
+Both build the crate, point `REFSCANNER_DLL` at the freshly built binary
+(`refscanner.dm`'s `_refscanner_dll_name()` reads that env var before falling
+back to the platform default filename), compile `test/refscanner-test.dme`,
+run it, and parse the `REFSCANNER_TEST_RESULT: PASS`/`FAIL N` line.
+
+`test/tests/negative.dm` is the anti-vacuity control: it keeps the victim alive
+through a reference the scanner deliberately never walks (a local of the
+running proc, not the suspended-procs table), so `del()` reaches `erase_ref`
+for real, and it checks the debug buffer for a `pre-erasure scan summary:`
+line - proving the empty findings list means "scanned and found nothing", not
+"the hook never fired".
+
+## tgstation Test Result
+
+The test case:
+
+```dm
+holder.held_ref = victim
+GLOB.meow_b = victim
+del(victim)
+```
+
+produced two pre-erasure findings:
+
+```text
+holder_kind=global_var holder_id=1253 var_name=GLOB.meow_b
+holder_kind=datum holder_id=66064 typepath=/datum/refholder var_name=held_ref
+```
+
+The same run returned `clean=1` from BYOND and zero post-erasure findings. That
+means BYOND's own erasure pass nulled both refs; the returned findings are still
+useful because they match the owner information tgstation's reftracker would
+show before cleanup.

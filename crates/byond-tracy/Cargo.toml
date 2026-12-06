@@ -1,0 +1,39 @@
+[package]
+name = "byond-tracy"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+description = "Proc-level profiler for BYOND built on auxtools, covering interpreted and dmeow JIT'd procs"
+
+[lib]
+# cdylib is the standalone profiler, rlib is what dmeow's `tracy` feature links.
+# Never load both into one DreamDaemon: each installs the same detours.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["prof-compat"]
+# Exports `init`, `destroy` and `flush` for DM code written against the C
+# byond-tracy. Off when dmeow links this, or dmeow would export those names too.
+prof-compat = []
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+vint64 = "1.0.1"
+auxtools = { git = "https://github.com/auxtools/auxtools", rev = "86e5f9efd481f72028fe46a670912b107836ec3d", features = ["internals"] }
+retour = { version = "=0.4.0-alpha.4", default-features = false }
+rtrb = "0.4.0"
+serde_json = "1"
+# Same version as dmeow-log, so dmeow with `tracy` links one zstd.
+zstd = { version = "0.13.3", default-features = false }
+byond-scan = "0.1"
+
+# Same rule as dmeow: only this platform's catalog, and no plain
+# `byond-catalog` entry beside these or both catalogs come back.
+[target.'cfg(windows)'.dependencies]
+byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-windows"] }
+
+[target.'cfg(unix)'.dependencies]
+byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-linux"] }

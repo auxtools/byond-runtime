@@ -1,0 +1,26 @@
+[package]
+name = "datum-refscanner"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The heap walk, symbol resolution and raw struct types. byond-heap owns the
+# per-platform `byond_scan` catalog wiring, so this crate no longer names
+# byond_scan at all.
+byond-heap = { path = "../byond-heap" }
+indexmap = "2"
+retour = { version = "=0.4.0-alpha.4", default-features = false }
+parking_lot = "0.12"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The synthetic heap, so `scanner::run` can be driven end to end. Resolver 3
+# keeps a dev-only feature out of the shipped cdylib.
+byond-heap = { path = "../byond-heap", features = ["test-heap"] }

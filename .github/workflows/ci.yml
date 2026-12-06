@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.99.1
+
+jobs:
+  check:
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: i686-unknown-linux-gnu
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install 32-bit C++ toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
+      - shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target ${{ matrix.target }} --no-self-update
+          rustup default "$RUST_VERSION"
+      - run: cargo test --locked --workspace --target ${{ matrix.target }}
+      - run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+
+  build-linux:
+    runs-on: ubuntu-latest
+    # Built on bookworm, so the .so files need nothing newer than bookworm's
+    # glibc 2.36 and libstdc++. libstdc++ stays shared: auxtools and
+    # byond-tracy catch C++ exceptions BYOND throws, which only works with the
+    # libstdc++ BYOND itself loaded.
+    container: rust:1.99.1-bookworm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          apt-get update
+          apt-get install -y gcc-multilib g++-multilib
+          rustup target add i686-unknown-linux-gnu
+          rustup component add llvm-tools
+      - run: >
+          cargo build --release --locked --target i686-unknown-linux-gnu
+          -p byond-memprofile -p datum-refscanner -p byond-speedups -p byond-tracy
+      - name: Stage and compress debug info
+        run: |
+          out=target/i686-unknown-linux-gnu/release
+          objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
+          mkdir dist
+          for lib in byond_memprofile datum_refscanner byond_speedups byond_tracy; do
+            # the C++ that auxtools and byond-tracy compile keeps its DWARF
+            # inside the .so, so compress both files
+            "$objcopy" --compress-debug-sections=zstd "$out/lib$lib.so" "dist/lib$lib.so"
+            "$objcopy" --compress-debug-sections=zstd "$out/lib$lib.so.dwp" "dist/lib$lib.so.dwp"
+          done
+          sh ci/check-linux.sh dist/*.so
+          cp crates/byond-memprofile/memprofile.dm crates/datum-refscanner/refscanner.dm crates/byond-tracy/byond_tracy.dm dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target i686-pc-windows-msvc --no-self-update
+          rustup default "$RUST_VERSION"
+      # no byond-speedups: its patches are Linux only
+      - run: >
+          cargo build --release --locked --target i686-pc-windows-msvc
+          -p byond-memprofile -p datum-refscanner -p byond-tracy
+      - shell: bash
+        run: |
+          out=target/i686-pc-windows-msvc/release
+          mkdir dist
+          for lib in byond_memprofile datum_refscanner byond_tracy; do
+            cp "$out/$lib.dll" "$out/$lib.pdb" dist/
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

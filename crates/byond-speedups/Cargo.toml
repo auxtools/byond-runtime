@@ -1,0 +1,27 @@
+[package]
+name = "byond-speedups"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0 AND BSD-3-Clause"
+workspace = "../.."
+description = "DreamDaemon speed patches that have nothing to do with compiling procs: string tree rebuild, split value loads, integer truth test, map sending, view and range lists, proc name lookups, plus a guard against sequence error drops"
+
+[lib]
+# cdylib is the standalone library for `call_ext`, rlib is what dmeow's
+# `speedups` feature links.
+crate-type = ["cdylib", "rlib"]
+
+# Linux only: the patches live behind `target_arch = "x86"` on Linux, and
+# everything else in the crate builds with no dependencies.
+[target.'cfg(target_os = "linux")'.dependencies]
+byond-scan = "0.1"
+byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-linux"] }
+# Same pin as byond-tracy.
+retour = { version = "=0.4.0-alpha.4", default-features = false }
+libc = "0.2"
+region = "3"
+parking_lot = "0.12"
+rustc-hash = "2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info"] }

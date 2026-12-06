@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+	"crates/byond-catalog",
+	"crates/byond-heap",
+	"crates/byond-memprofile",
+	"crates/byond-speedups",
+	"crates/byond-tracy",
+	"crates/datum-refscanner",
+]
+
+[profile.release]
+debug = "full"
+# packed: one .dwp beside each .so on Linux (CI compresses it), a .pdb on
+# Windows
+split-debuginfo = "packed"
+strip = "none"
+# same as dmeow's profile, which links byond-tracy and byond-speedups. a panic
+# that reaches an `extern "C"` function still aborts, by language rule.
+panic = "unwind"
+lto = "thin"
+codegen-units = 1

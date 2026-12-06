@@ -1,0 +1,27 @@
+# Everything here loads into 32-bit DreamDaemon. Without a default target,
+# `cargo clippy --workspace` checks the x86_64 host and skips every
+# `#[cfg(target_arch = "x86")]` branch. Pass `--target i686-unknown-linux-gnu`
+# for the Linux side.
+[build]
+target = "i686-pc-windows-msvc"
+
+# pentium4 = SSE2 and nothing newer, the same floor dmeow builds to, so a crate
+# linked into it compiles the same either way.
+[target.i686-pc-windows-msvc]
+rustflags = [
+	"-C", "target-cpu=pentium4",
+]
+
+[target.i686-unknown-linux-gnu]
+# --build-id stamps a hash into the .so, so a crash from a stripped copy
+# resolves against the right debug info. Debian's gcc driver passes it already;
+# this makes it not depend on the distro.
+#
+# -z notext: auxtools' Linux assembly (`call_proc_by_id_entry`, the instruction
+# hook's `.S`) addresses its globals absolutely, so the .so needs text
+# relocations. GNU ld allows them with a warning; LLD refuses unless told.
+rustflags = [
+	"-C", "target-cpu=pentium4",
+	"-C", "link-arg=-Wl,--build-id=sha1",
+	"-C", "link-arg=-Wl,-z,notext",
+]

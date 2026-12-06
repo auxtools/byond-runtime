@@ -1,0 +1,319 @@
+// Makes BYOND rebuild its string tree a few hundred times, then checks what
+// byond-speedups did about it. Strings made in increasing order pile up as one
+// long chain in the tree, which is what trips the rebuild.
+//
+// What proves the patch is the stats, not the lookups at the end. A rebuild
+// that left a wrong tree is followed at once by another one (the lookup that
+// asked for the first retries into the wrong tree and trips it again), so from
+// DM the tree is never seen wrong. A patched rebuild that is wrong shows up as
+// a fallback in `on` mode and as a mismatch in `check` mode.
+//
+// BYOND_SPEEDUPS_STRING_REBUILD picks the mode (on, check, off), the same as
+// for the library. SPEEDUPS_TEST_STRINGS sets how many strings to make.
+//
+// The load, truth and turf var patches return nothing to compare, so the world
+// prints a digest of ref counts, var reads, truth answers and turf var reads
+// that runs through the patched code. run_tests.sh fails unless every mode prints the same digest as
+// the `off` run, which has those patches switched off too.
+
+#define DEFAULT_STRING_COUNT 200000
+
+/datum/speedups_probe
+	var/stored = 5
+	var/held
+
+// DM numbers are 32-bit floats, so this overflows at run time
+/proc/speedups_infinity()
+	var/big = text2num("1e38")
+	return big * big
+
+/proc/speedups_digest()
+	var/list/rows = list()
+	var/datum/speedups_probe/probe = new
+	var/list/anchor = list()
+	anchor[++anchor.len] = probe
+	var/list/box = list(1, 2)
+	var/before = refcount(probe)
+	probe.held = box
+	var/copy = probe
+	var/second = copy
+	rows += "refs [before] [refcount(probe)] [refcount(box)]"
+	copy = null
+	second = null
+	probe.held = null
+	rows += "refs_after [refcount(probe)] [refcount(box)] [second]"
+	probe.held = "text"
+	rows += "vars [probe.stored] [probe.held] [probe.vars["held"]] [probe.vars["stored"]]"
+	// built at run time so dm.exe cannot fold the tests away
+	var/zero = text2num("0")
+	var/inf = speedups_infinity()
+	for(var/x in list(zero, -zero, text2num("1"), inf - inf, text2num("0.5"), -inf))
+		var/branch = 0
+		if(x)
+			branch = 1
+		rows += "truth [!x] [x ? 1 : 0] [branch]"
+	return jointext(rows, ";")
+
+// The view list index: a map crowded enough that every view-family list gets
+// past 256 things, with objs and mobs whose bounds reach into the turfs around
+// them, read from several centers and distances. Each row is the list's
+// length and an md5 of its refs in order, so a wrong "already in the list"
+// answer changes the digest.
+#define VIEW_MAP_SIZE 31
+#define VIEW_MAP_MIDDLE 16
+#define VIEW_CROWD_RADIUS 10
+
+/obj/speedups_thing
+/mob/speedups_thing
+
+/obj/speedups_big
+	bound_width = 96
+	bound_height = 96
+
+/mob/speedups_big
+	bound_width = 96
+	bound_height = 96
+
+// a band of rows; view() adds each turf's area once, so areas met after the
+// list passes 256 things are the ones whose first visit misses
+/area/speedups_band
+
+/proc/speedups_view_row(name, list/things)
+	var/list/refs = list()
+	for(var/thing in things)
+		refs += "\ref[thing]"
+	return "[name] [length(things)] [md5(jointext(refs, ","))]"
+
+/proc/speedups_views()
+	world.maxx = VIEW_MAP_SIZE
+	world.maxy = VIEW_MAP_SIZE
+	world.maxz = 1
+	var/list/bands = list()
+	for(var/turf/T in block(locate(1, 1, 1), locate(VIEW_MAP_SIZE, VIEW_MAP_SIZE, 1)))
+		var/band = round(T.y / 3) + 1
+		while(length(bands) < band)
+			bands += new /area/speedups_band
+		var/area/A = bands[band]
+		A.contents += T
+		if(abs(T.x - VIEW_MAP_MIDDLE) > VIEW_CROWD_RADIUS || abs(T.y - VIEW_MAP_MIDDLE) > VIEW_CROWD_RADIUS)
+			continue
+		new /obj/speedups_thing(T)
+		new /obj/speedups_thing(T)
+		new /mob/speedups_thing(T)
+	for(var/i in 0 to 39)
+		var/turf/T = locate(8 + (i % 8) * 2, 8 + round(i / 8) * 3, 1)
+		if(i % 2)
+			new /mob/speedups_big(T)
+		else
+			new /obj/speedups_big(T)
+	// eyes not on a turf: a mob in an obj, an obj in a mob. view() lists the
+	// eye's own contents first, then looks for its container among them, so
+	// the boxed mob carries more than 256 things.
+	var/obj/box = new /obj/speedups_thing(locate(15, 17, 1))
+	var/mob/boxed = new /mob/speedups_thing(box)
+	for(var/i in 1 to 300)
+		new /obj/speedups_thing(boxed)
+	var/mob/holder = new /mob/speedups_thing(locate(17, 15, 1))
+	var/obj/held = new /obj/speedups_thing(holder)
+	var/list/rows = list()
+	for(var/center in list(locate(16, 16, 1), locate(12, 14, 1), locate(20, 19, 1), boxed, held))
+		for(var/dist in list(4, 7, 10))
+			rows += speedups_view_row("view", view(dist, center))
+			rows += speedups_view_row("oview", oview(dist, center))
+			rows += speedups_view_row("range", range(dist, center))
+			rows += speedups_view_row("orange", orange(dist, center))
+			rows += speedups_view_row("hearers", hearers(dist, center))
+			rows += speedups_view_row("ohearers", ohearers(dist, center))
+			rows += speedups_view_row("viewers", viewers(dist, center))
+			rows += speedups_view_row("oviewers", oviewers(dist, center))
+	return jointext(rows, ";")
+
+// Turf var records: set a var on every turf of a map that holds several
+// records per bucket, grow the map (which relinks every chain) and set more,
+// then read every turf back. Linking a record at the wrong end or into the
+// wrong field loses or mixes up marks, which the digest shows.
+#define TURF_MAP_SIZE 31
+
+/turf/var/speedups_mark
+
+/proc/speedups_turf_vars()
+	world.maxx = TURF_MAP_SIZE
+	world.maxy = TURF_MAP_SIZE
+	world.maxz = 4
+	for(var/turf/T in block(locate(1, 1, 1), locate(TURF_MAP_SIZE, TURF_MAP_SIZE, 4)))
+		T.speedups_mark = "first [T.x] [T.y] [T.z]"
+	world.maxz = 6
+	for(var/turf/T in block(locate(1, 1, 5), locate(TURF_MAP_SIZE, TURF_MAP_SIZE, 6)))
+		T.speedups_mark = "late [T.x] [T.y] [T.z]"
+	for(var/turf/T in block(locate(1, 1, 2), locate(TURF_MAP_SIZE, 10, 3)))
+		T.speedups_mark = "changed [T.x] [T.y] [T.z]"
+	var/list/marks = list()
+	for(var/turf/T in block(locate(1, 1, 1), locate(TURF_MAP_SIZE, TURF_MAP_SIZE, 6)))
+		marks += T.speedups_mark
+	return "turfs [length(marks)] [md5(jointext(marks, ","))]"
+
+// Proc lookups by name. The two types' proc names interleave, so (if string ids
+// follow the order names first appear in) each type's map lacks names at the
+// start, in the middle and at the end, and `hascall()` on those has to say no.
+// The child overrides one proc and calls `..()`, and `world` is the one value
+// type whose lookup goes through the dispatcher's tail jump. Three passes, so
+// the second and third are answered from what the first remembered.
+/datum/speedups_names_a
+/datum/speedups_names_b
+/datum/speedups_names_a/child
+
+/datum/speedups_names_b/proc/name_00()
+	return 0
+
+/datum/speedups_names_a/proc/name_01()
+	return 1
+
+/datum/speedups_names_b/proc/name_02()
+	return 2
+
+/datum/speedups_names_a/proc/name_03()
+	return 3
+
+/datum/speedups_names_b/proc/name_04()
+	return 4
+
+/datum/speedups_names_a/proc/name_05()
+	return 5
+
+/datum/speedups_names_a/child/name_03()
+	return ..() + 30
+
+/world/proc/speedups_world_name()
+	return 7
+
+/proc/speedups_proc_names()
+	var/list/things = list(new /datum/speedups_names_a, new /datum/speedups_names_b, new /datum/speedups_names_a/child, world)
+	var/list/names = list("name_00", "name_01", "name_02", "name_03", "name_04", "name_05", "name_06", "speedups_world_name", "speedups_never_defined")
+	var/list/rows = list()
+	for(var/pass in 1 to 3)
+		for(var/i in 1 to length(things))
+			var/thing = things[i]
+			for(var/name in names)
+				var/answer = "none"
+				if(hascall(thing, name))
+					answer = "[call(thing, name)()]"
+				rows += "[pass] [i] [name] [answer]"
+	return jointext(rows, ",")
+
+/proc/speedups_dll()
+	var/static/cached
+	if(!cached)
+		cached = world.GetConfig("env", "BYOND_SPEEDUPS_DLL") || "./libbyond_speedups.so"
+	return cached
+
+// One value out of the stats line of `key=value` pairs.
+/proc/speedups_stat(stats, key)
+	for(var/pair in splittext(stats, " "))
+		var/list/parts = splittext(pair, "=")
+		if(parts[1] == key)
+			return text2num(parts[2])
+	return null
+
+/proc/speedups_fallbacks(stats)
+	var/total = 0
+	for(var/reason in list("bad_sentinel", "bad_id", "dead_node", "cap_hit", "null_text", "not_increasing", "count_mismatch", "no_walk"))
+		total += speedups_stat(stats, reason)
+	return total
+
+/proc/speedups_expect(condition, message)
+	if(condition)
+		return 0
+	world.log << "SPEEDUPS_TEST_FAILED: [message]"
+	return 1
+
+/world/New()
+	. = ..()
+	var/mode = world.GetConfig("env", "BYOND_SPEEDUPS_STRING_REBUILD") || "on"
+	var/count = text2num(world.GetConfig("env", "SPEEDUPS_TEST_STRINGS")) || DEFAULT_STRING_COUNT
+
+	var/init = call_ext(speedups_dll(), "byond_speedups_init")()
+	if(init != "SUCCESS")
+		world.log << "byond_speedups_init failed: [init]"
+		world.log << "SPEEDUPS_TEST_RESULT: FAIL 1"
+		del(src)
+		return
+
+	var/prefix = "zzspeedups_"
+	var/list/held = new
+	for(var/i in 1 to count)
+		held += "[prefix][num2text(1000000 + i, 8)]"
+
+	// Every text again. A string the tree no longer finds gets a second id, and
+	// `ref()` of a text is its id. Comparing the texts would not tell the two apart.
+	var/misses = 0
+	for(var/i in 1 to count)
+		if(ref("[prefix][num2text(1000000 + i, 8)]") != ref(held[i]))
+			misses++
+	var/views = speedups_views()
+	var/turf_vars = speedups_turf_vars()
+	var/proc_names = speedups_proc_names()
+
+	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
+	world.log << "SPEEDUPS_TEST_MODE: [mode]"
+	world.log << "SPEEDUPS_TEST_STATS: [stats]"
+	world.log << "SPEEDUPS_TEST_LOOKUPS: [count] strings, [misses] not found again"
+	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names]"
+
+	var/failures = 0
+	failures += speedups_expect(misses == 0, "[misses] of [count] strings were not found again")
+	var/inf = speedups_infinity()
+	var/nan = inf - inf
+	failures += speedups_expect(nan != nan, "the NaN row of the digest is not a NaN")
+	var/patched = list("refcount_split_loads_inc_calls", "refcount_split_loads_dec_calls", "var_read_split_loads_calls", "integer_truth_test", "hub_socket_guard", "hub_socket_guard_sites", "turf_var_tail_insert", "proc_name_lookup", "proc_name_lookup_sites")
+	for(var/key in patched)
+		if(mode == "off")
+			failures += speedups_expect(speedups_stat(stats, key) == 0, "[key] is not 0 with the patches off")
+		else
+			failures += speedups_expect(speedups_stat(stats, key) > 0, "[key] is 0, so that patch is not in")
+	failures += speedups_expect(speedups_stat(stats, "skipped_calls") == 0, "a call site was already changed by something else")
+	// this world's sockets never share a number with a pending connect
+	for(var/key in list("hub_socket_guard_registers_refused", "hub_socket_guard_closes_skipped"))
+		failures += speedups_expect(speedups_stat(stats, key) == 0, "[key] is not 0")
+	// with no client nothing reaches the map patches, so this only checks they install
+	for(var/key in list("map_seen_sweep", "map_unchanged_check", "map_walk_starts", "map_turf_prefetch", "map_message_pool_reuse"))
+		var/want = mode == "off" ? 0 : 1
+		failures += speedups_expect(speedups_stat(stats, key) == want, "[key] is not [want]")
+	failures += speedups_expect(speedups_stat(stats, "loc_list_index") == (mode == "off" ? 0 : 1), "loc_list_index is not [mode == "off" ? 0 : 1]")
+	if(mode != "off")
+		for(var/site in list("cell_objs", "cell_mobs", "cell_overlap_mobs", "cell_overlap_objs", "view_container", "view_area"))
+			for(var/answer in list("found", "missing"))
+				// an eye's container is never among the eye's own contents
+				if(site == "view_container" && answer == "found")
+					continue
+				var/key = "loc_list_index_[site]_[answer]"
+				failures += speedups_expect(speedups_stat(stats, key) > 0, "[key] is 0, so the set never answered that")
+		failures += speedups_expect(speedups_stat(stats, "loc_list_index_tracked_grows") > 0, "no tracked list moved when it grew")
+		failures += speedups_expect(speedups_stat(stats, "loc_list_index_mismatched") == 0, "the view list index disagreed with BYOND's scan")
+		if(mode == "check")
+			failures += speedups_expect(speedups_stat(stats, "loc_list_index_checked") > 0, "no view list scan was checked")
+	if(mode != "off")
+		failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_sites") == 4, "the proc name lookup did not move its 3 calls and 1 jump")
+		// found and absent answers come from a slot, which only exists after a first search
+		for(var/key in list("proc_name_lookup_found", "proc_name_lookup_absent", "proc_name_lookup_searched"))
+			failures += speedups_expect(speedups_stat(stats, key) > 0, "[key] is 0, so that path never ran")
+		failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_mismatched") == 0, "the proc name lookup disagreed with BYOND's")
+		if(mode == "check")
+			failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_checked") > 0, "no proc name lookup was checked")
+	var/rebuilds = speedups_stat(stats, "rebuilds")
+	switch(mode)
+		if("off")
+			failures += speedups_expect(rebuilds == 0, "rebuilds were counted with the patch off")
+		if("on")
+			failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
+			failures += speedups_expect(speedups_stat(stats, "fast") == rebuilds, "a rebuild did not take the walk's order")
+			failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+		if("check")
+			failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
+			failures += speedups_expect(speedups_stat(stats, "check_matched") == rebuilds, "a rebuild's walk did not match BYOND's sort")
+			failures += speedups_expect(speedups_stat(stats, "check_mismatched") == 0, "the walk differed from BYOND's sort")
+			failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+		else
+			failures += speedups_expect(FALSE, "unknown mode [mode]")
+
+	world.log << (failures ? "SPEEDUPS_TEST_RESULT: FAIL [failures]" : "SPEEDUPS_TEST_RESULT: PASS")
+	del(src)

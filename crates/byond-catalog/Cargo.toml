@@ -1,0 +1,34 @@
+[package]
+name = "byond-catalog"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+description = "Recipe catalogs for byond-scan: where BYOND's functions and globals are, per platform and build"
+
+[features]
+# Both are needed for cross-platform checks. Consumers disable the unused side.
+default = ["catalog-windows", "catalog-linux"]
+catalog-windows = []
+catalog-linux = []
+
+[dependencies]
+# the scanner itself lives in its own repo, next to this one
+byond-scan = "0.1"
+
+[dev-dependencies]
+goblin = { version = "0.10", default-features = false, features = ["std", "elf32", "elf64", "endian_fd"] }
+
+# Both examples require both catalogs.
+[[example]]
+name = "verify-recipes"
+path = "examples/verify_recipes/main.rs"
+required-features = ["catalog-windows", "catalog-linux"]
+
+[[example]]
+name = "dump-catalog"
+path = "examples/dump_catalog.rs"
+required-features = ["catalog-windows", "catalog-linux"]
+
+[target."cfg(unix)".dev-dependencies]
+libc = "0.2.190"

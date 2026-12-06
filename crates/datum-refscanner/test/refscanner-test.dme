@@ -1,0 +1,28 @@
+// DM Environment file for datum_refscanner integration tests.
+
+// BEGIN_INTERNALS
+// END_INTERNALS
+
+// BEGIN_FILE_DIR
+#define FILE_DIR .
+// END_FILE_DIR
+
+// BEGIN_PREFERENCES
+#define DEBUG
+// END_PREFERENCES
+
+// BEGIN_INCLUDE
+#include "world.dm"
+#include "..\refscanner.dm"
+#include "harness\assertions.dm"
+#include "harness\findings.dm"
+#include "harness\runner.dm"
+#include "tests\direct_vars.dm"
+#include "tests\keys.dm"
+#include "tests\lists.dm"
+#include "tests\negative.dm"
+#include "tests\scan_now.dm"
+#include "tests\suspended.dm"
+#include "tests\text_path.dm"
+#include "tests\turfs.dm"
+// END_INCLUDE

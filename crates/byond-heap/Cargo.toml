@@ -1,0 +1,34 @@
+[package]
+name = "byond-heap"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+
+[features]
+# Exports the synthetic heap in `test_heap` so a downstream crate's tests can
+# walk it. Dev-dependency use only.
+test-heap = []
+
+[dependencies]
+log = "0.4"
+parking_lot = "0.12"
+# `HolderKind` and `ProcField` are reported by every consumer, so they carry the
+# derive here rather than being re-wrapped downstream.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+byond-scan = "0.1"
+
+# Only the catalog for the platform we're building ships in the consuming
+# cdylib. These must be the *only* byond-catalog dep entries - features union
+# additively, so a plain `[dependencies] byond-catalog` alongside them would
+# re-enable both.
+[target.'cfg(windows)'.dependencies]
+byond-catalog = { path = "../byond-catalog", default-features = false, features = [
+	"catalog-windows",
+] }
+
+[target.'cfg(unix)'.dependencies]
+byond-catalog = { path = "../byond-catalog", default-features = false, features = [
+	"catalog-linux",
+] }

@@ -1,0 +1,24 @@
+[package]
+name = "byond-memprofile"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+
+[lib]
+# `rlib` alongside the shipped `cdylib` so `tests/memory_budget.rs` can link
+# this crate. That test needs its own process to install a `#[global_allocator]`
+# without every other test polluting the counters, and an integration test
+# cannot depend on a cdylib-only crate. Nothing ships the rlib.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+byond-heap = { path = "../byond-heap" }
+# Only for the three exported-symbol lookups in `compat`. The scanner alone, no
+# byond-catalog: this crate defines its own private recipes and must not touch
+# CATALOG, which datum-refscanner asserts is exactly its own list.
+byond-scan = "0.1"
+parking_lot = "0.12"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
