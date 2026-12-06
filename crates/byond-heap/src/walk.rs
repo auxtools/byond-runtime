@@ -942,15 +942,22 @@ pub unsafe fn walk_alists(visitor: &mut impl HeapVisitor) {
 }
 
 unsafe fn walk_alists_inner(visitor: &mut impl HeapVisitor) {
-	let mut stats = TableStats::default();
-	if !globals::alist_available() {
-		visitor.table_done(HolderKind::Alist, &stats);
-		return;
-	}
-	let table_base = *globals::alist_table_ptr();
-	if table_base.is_null() {
-		visitor.table_done(HolderKind::Alist, &stats);
-		return;
+	let stats = match alist_table_len() {
+		Some(count) => walk_alist_range(0..count, visitor),
+		None => TableStats::default(),
+	};
+	visitor.table_done(HolderKind::Alist, &stats);
+}
+
+/// How many slots the alist table has, or `None` when it is unavailable on
+/// this build, not allocated yet, or its count fails the sanity check.
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+pub unsafe fn alist_table_len() -> Option<usize> {
+	if !globals::alist_available() || (*globals::alist_table_ptr()).is_null() {
+		return None;
 	}
 	let count = *globals::alist_table_count() as usize;
 	// An arbitrary bound, and deliberately labeled as one. Unlike the turf
@@ -966,15 +973,30 @@ unsafe fn walk_alists_inner(visitor: &mut impl HeapVisitor) {
 	// worth refusing in the meantime.
 	if count > MAX_SANE_LIST_LEN {
 		debug_line!("walk_alists: implausible alist count {count}; skipping");
-		visitor.table_done(HolderKind::Alist, &stats);
-		return;
+		return None;
 	}
+	Some(count)
+}
+
+/// Walk the alists whose ids fall in `ids`, exactly as [`walk_alists`] walks
+/// them, but without calling `table_done`: same contract as
+/// [`walk_list_range`].
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+/// `ids` must lie within `0..alist_table_len()`, which must have returned
+/// `Some`.
+pub unsafe fn walk_alist_range(ids: Range<usize>, visitor: &mut impl HeapVisitor) -> TableStats {
 	// A 4-byte pointer array, so `table_done`'s `4 * table_count` charge is
 	// exactly right - and it happens to be BYOND's own prefix term for the
 	// alists row too.
-	stats.table_count = count;
-
-	for id in 0..count {
+	let mut stats = TableStats {
+		table_count: ids.len(),
+		..TableStats::default()
+	};
+	let table_base = *globals::alist_table_ptr();
+	for id in ids {
 		let record = *table_base.add(id);
 		if record.is_null() {
 			continue;
@@ -990,7 +1012,7 @@ unsafe fn walk_alists_inner(visitor: &mut impl HeapVisitor) {
 		walk_assoc_tree(root, AssocOwner::Alist(id as u32), 0, &mut visited, visitor);
 		stats.var_entries += visited as usize;
 	}
-	visitor.table_done(HolderKind::Alist, &stats);
+	stats
 }
 
 /// Walk the client table: four fixed Value slots per client, then its VarBlock.

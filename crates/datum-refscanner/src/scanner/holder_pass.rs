@@ -1,8 +1,8 @@
 //! Every pass after the owner search, as one queue of jobs for
 //! [`super::split`]'s threads.
 //!
-//! The jobs are in the serial scan's pass order, with the datum, atom and turf
-//! tables cut into ranges. Each job's rows come back as their own
+//! The jobs are in the serial scan's pass order, with the datum, atom, turf
+//! and alist tables cut into ranges. Each job's rows come back as their own
 //! `ScanReport`, and [`merge_holder_parts`] appends them in job order, which is
 //! the order the serial scan would have found them in.
 
@@ -47,7 +47,7 @@ pub(super) enum Job {
 	SuspendedProcs,
 	ClientWaits,
 	Turfs(Range<usize>),
-	Alists,
+	Alists(Range<usize>),
 }
 
 /// One finished job: its index in the queue and the rows it found.
@@ -80,7 +80,8 @@ impl HolderJobs {
 		jobs.extend([Job::Clients, Job::SuspendedProcs, Job::ClientWaits]);
 		let buckets = walk::turf_bucket_count().unwrap_or(0);
 		jobs.extend(ranges(buckets, threads, MAX_TURF_RANGE).map(Job::Turfs));
-		jobs.push(Job::Alists);
+		let alists = walk::alist_table_len().unwrap_or(0);
+		jobs.extend(ranges(alists, threads, usize::MAX).map(Job::Alists));
 		Self {
 			jobs,
 			budget: TurfBudget::new(),
@@ -141,7 +142,10 @@ pub(super) unsafe fn run_job(job: &Job, budget: &TurfBudget, v: &mut VictimVisit
 			let stats = walk::walk_turf_range(buckets.clone(), budget, v);
 			v.table_done(HolderKind::Turf, &stats);
 		}
-		Job::Alists => walk::walk_alists(v),
+		Job::Alists(ids) => {
+			let stats = walk::walk_alist_range(ids.clone(), v);
+			v.table_done(HolderKind::Alist, &stats);
+		}
 	}
 }
 

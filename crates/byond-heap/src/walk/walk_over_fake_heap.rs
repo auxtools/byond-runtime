@@ -16,9 +16,9 @@ use crate::{
 	},
 	walk::{
 		HeapVisitor, Holder, HolderKind, ListRef, ListWalkStatus, ProcField, Site, TableStats,
-		TurfBudget, VisField, instance_table_len, turf_bucket_count, walk_alists,
-		walk_client_waits, walk_globals, walk_instance_range, walk_instances, walk_lists,
-		walk_suspended_procs, walk_turf_range, walk_turfs,
+		TurfBudget, VisField, alist_table_len, instance_table_len, turf_bucket_count,
+		walk_alist_range, walk_alists, walk_client_waits, walk_globals, walk_instance_range,
+		walk_instances, walk_lists, walk_suspended_procs, walk_turf_range, walk_turfs,
 	},
 };
 
@@ -244,6 +244,23 @@ fn one_bucket_turf_ranges_see_what_the_whole_table_walk_sees() {
 	assert_eq!(ranges.storage_nodes, test_heap::heap().turf_nodes);
 	assert_eq!(ranges.storage_nodes, whole.storage_nodes);
 	assert!(!budget.cut());
+}
+
+#[test]
+fn one_slot_alist_ranges_see_what_the_whole_table_walk_sees() {
+	let whole = record_alists();
+	let mut ranges = Recorder::default();
+	let mut sum = TableStats::default();
+	for id in 0..unsafe { alist_table_len() }.expect("fake heap has an alist table") {
+		add_stats(&mut sum, unsafe {
+			walk_alist_range(id..id + 1, &mut ranges)
+		});
+	}
+	assert_eq!(
+		format!("{sum:?}"),
+		format!("{:?}", whole.table(HolderKind::Alist))
+	);
+	assert_eq!(ranges.seen, whole.seen);
 }
 
 #[test]

@@ -304,10 +304,10 @@ pregame (516.1687, measured 2026-12-06) one scan read:
 - 1,019,738 obj vars
 - 55,867 global slots
 
-It took 27 to 34 ms on Windows and 39 to 50 ms on Linux, on up to 16 threads.
+It took 27 to 34 ms on Windows and 36 to 40 ms on Linux, on up to 16 threads.
 The list table is cut into id ranges and walked first (14 to 28 ms); after the
-owner search, every other pass runs as one queue of jobs, with the datum, atom
-and turf tables cut into ranges (11 to 19 ms). The results are joined in the
+owner search, every other pass runs as one queue of jobs, with the datum, atom,
+turf and alist tables cut into ranges (11 to 15 ms). The results are joined in the
 order one thread would have found them, so the report is the same either way.
 The hook can scan twice for one delete, so do not leave the scanner armed or
 run it for unrelated hard deletes.
