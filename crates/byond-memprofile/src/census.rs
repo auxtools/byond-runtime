@@ -2,7 +2,8 @@
 //!
 //! One walk produces all of it - the per-typepath breakdown, the var-name
 //! histogram, the list inventory and the ownership edges. They ride together
-//! because the expensive part is touching ~700k values, not the bookkeeping.
+//! because the expensive part is touching the values (about 15 million on
+//! tgstation's MetaStation), not the bookkeeping.
 
 use byond_heap::{
 	debug_line, globals,

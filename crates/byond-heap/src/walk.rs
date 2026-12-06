@@ -347,8 +347,11 @@ pub struct TableStats {
 /// What a tool does with the values the walk finds.
 ///
 /// Implementations are taken by `impl Trait`, never `dyn`, so every call site
-/// monomorphizes - this runs over roughly 700k values on a real tgstation
-/// world and a vtable hop per value would show.
+/// monomorphizes - this runs over about 15 million values on tgstation's
+/// MetaStation and a vtable hop per value would show. Monomorphizing is not
+/// enough by itself: a `visit_value` too big to inline still costs a call per
+/// value, which was about 80 ms of datum-refscanner's 310 ms scan. Keep the
+/// per-value part small and move the rare work out of line.
 pub trait HeapVisitor {
 	/// Every `Value` the walk finds, wherever it lives. The only required
 	/// method.

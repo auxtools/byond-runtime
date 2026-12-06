@@ -332,8 +332,11 @@ impl VictimVisitor {
 	}
 }
 
-impl HeapVisitor for VictimVisitor {
-	fn visit_value(&mut self, site: Site<'_>, value: Value) {
+impl VictimVisitor {
+	/// Everything `visit_value` does with a value that can matter. Kept out of
+	/// line so the walk loops inline only the filter in front of it.
+	#[inline(never)]
+	fn visit_value_slow(&mut self, site: Site<'_>, value: Value) {
 		let tag = value.tag & 0xFF;
 		let data = value.data;
 		match site {
@@ -482,6 +485,30 @@ impl HeapVisitor for VictimVisitor {
 				);
 			}
 		}
+	}
+}
+
+impl HeapVisitor for VictimVisitor {
+	/// Runs for every value in the heap, about 15 million on MetaStation, and
+	/// about 89% of them cannot matter: the slow path only acts on a value
+	/// whose data equals the victim's, on a list-typed value, or on an assoc
+	/// key of either kind. Inlining this filter instead of calling the whole
+	/// match per value took about 80 ms off a 310 ms scan on both platforms.
+	#[inline(always)]
+	fn visit_value(&mut self, site: Site<'_>, value: Value) {
+		let key_matters = match site {
+			Site::ListAssocValue { key, .. } => key.data == self.leaked_data,
+			// An alist key holding a leaking list is an owner, see the
+			// `AlistValue` arm.
+			Site::AlistValue { key, .. } => {
+				key.data == self.leaked_data || key.tag & 0xFF == TAG_LIST
+			}
+			_ => false,
+		};
+		if value.data != self.leaked_data && value.tag & 0xFF != TAG_LIST && !key_matters {
+			return;
+		}
+		self.visit_value_slow(site, value);
 	}
 
 	fn table_done(&mut self, kind: HolderKind, stats: &TableStats) {

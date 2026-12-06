@@ -297,7 +297,7 @@ pregame (516.1687, measured 2026-12-06) one scan read:
 - 1,019,738 obj vars
 - 55,867 global slots
 
-It took 279 to 307 ms on Windows and 313 to 334 ms on Linux, about half of it
+It took 212 to 229 ms on Windows and 233 to 245 ms on Linux, about half of it
 in the list table. The first scan in a process was only about 28 ms slower than
 later ones. The hook can scan twice for one delete, so do not leave the scanner
 armed or run it for unrelated hard deletes.
