@@ -271,6 +271,13 @@ Call `refscanner_arm` immediately before the delete you want to inspect. The
 next `erase_ref` call consumes the arm flag and performs the full scan. Calling
 `refscanner_clear` also disarms the scanner.
 
+Only the thread that called `refscanner_init` (BYOND's game thread) takes the
+arm. An `erase_ref` on any other thread passes through to BYOND's erase and
+leaves the arm set for the next game-thread erase, because a scan there would
+read the heap while the game thread keeps changing it. A map-send worker can
+reach reference count changes on malformed particle data (read in IDA on
+516.1687, never seen happen).
+
 For a hard delete in a real game, scan before the delete instead:
 `refscanner_scan_now(thing)` (export `refscanner_scan_now`, one argument, a
 `"\ref[thing]"` string) runs the same scan on the live object and fills the

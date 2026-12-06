@@ -1,6 +1,9 @@
-use std::sync::{
-	OnceLock,
-	atomic::{AtomicBool, Ordering},
+use std::{
+	cell::Cell,
+	sync::{
+		OnceLock,
+		atomic::{AtomicBool, Ordering},
+	},
 };
 
 use indexmap::IndexSet;
@@ -55,6 +58,13 @@ pub(crate) static RESULTS: Mutex<StoredResults> = Mutex::new(StoredResults {
 	suspended_proc_list_owners: Vec::new(),
 });
 static HOOK: OnceLock<GenericDetour<EraseRefFn>> = OnceLock::new();
+
+thread_local! {
+	// Cell<bool> has no Drop, so this is a bare #[thread_local] static: a map
+	// worker reads false with no allocation and no cleanup registration, which
+	// std::thread::current() cannot promise on a thread std did not spawn.
+	static ON_GAME_THREAD: Cell<bool> = const { Cell::new(false) };
+}
 
 // ---------- debug scan summary ------------------------------------------
 
@@ -378,15 +388,25 @@ pub(crate) unsafe fn scan_now(tag: u32, data: u32) {
 
 // ---------- hook ---------------------------------------------------------
 
+/// Only the game thread takes the arm. A scan on any other thread (a map-send
+/// worker can reach reference count changes on malformed particle data) would
+/// read the heap while the game thread keeps changing it, so that erase passes
+/// through and the arm stays for the next game-thread erase.
+fn take_arm() -> bool {
+	// SeqCst to match the Ordering refscanner_arm/refscanner_disarm store
+	// with - there's no perf reason for this one swap to be weaker than
+	// the rest of the flag's accesses.
+	SCAN_ARMED.load(Ordering::SeqCst)
+		&& ON_GAME_THREAD.get()
+		&& SCAN_ARMED.swap(false, Ordering::SeqCst)
+}
+
 extern "C" fn erasure_hook(leaked_tag: u32, leaked_data: u32, refcount: u32) -> u8 {
 	unsafe {
 		let hook = HOOK
 			.get()
 			.expect("erasure hook must be initialized before its callback runs");
-		// SeqCst to match the Ordering refscanner_arm/refscanner_disarm store
-		// with - there's no perf reason for this one swap to be weaker than
-		// the rest of the flag's accesses.
-		if !SCAN_ARMED.swap(false, Ordering::SeqCst) {
+		if !take_arm() {
 			return hook.call(leaked_tag, leaked_data, refcount);
 		}
 
@@ -494,6 +514,9 @@ fn try_install_hook() -> Result<(), String> {
 			 the pinned one); refusing to arm"
 		));
 	}
+	// Init runs from DM, so this is the game thread. Marked before the hook can
+	// fire.
+	ON_GAME_THREAD.set(true);
 	unsafe {
 		let target = globals::erase_ref();
 		debug_line!("installing erasure hook at 0x{target:X}");
@@ -529,6 +552,23 @@ mod tests {
 				Some("/datum/reagents".to_string())
 			}
 		}
+	}
+
+	#[test]
+	fn only_the_game_thread_takes_the_arm() {
+		ON_GAME_THREAD.set(true);
+		SCAN_ARMED.store(true, Ordering::SeqCst);
+
+		let off_thread = std::thread::spawn(take_arm).join().unwrap();
+		assert!(!off_thread, "another thread must not take the arm");
+		assert!(
+			SCAN_ARMED.load(Ordering::SeqCst),
+			"and must leave it for the game thread's next erase"
+		);
+
+		assert!(take_arm(), "the game thread takes it");
+		assert!(!SCAN_ARMED.load(Ordering::SeqCst));
+		assert!(!take_arm(), "a second erase finds it unarmed");
 	}
 
 	#[test]
