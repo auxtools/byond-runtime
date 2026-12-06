@@ -304,9 +304,9 @@ pregame (516.1687, measured 2026-12-06) one scan read:
 - 1,019,738 obj vars
 - 55,867 global slots
 
-It took 212 to 229 ms on Windows and 233 to 245 ms on Linux, about half of it
-in the list table. The first scan in a process was only about 28 ms slower than
-later ones. The hook can scan twice for one delete, so do not leave the scanner
+It took 115 to 156 ms on Windows and 102 to 123 ms on Linux. The list table is
+walked on up to 16 threads (16 to 25 ms of that); everything else runs on the
+calling thread, and turfs are the biggest part (47 to 71 ms on Windows). The hook can scan twice for one delete, so do not leave the scanner
 armed or run it for unrelated hard deletes.
 
 ## Typepath Resolution

@@ -18,9 +18,10 @@ use crate::globals;
 /// through the resolved globals: an out-of-range id, a null slot and a null
 /// `char*` are all checked and yield `None`, and an unavailable string table
 /// short-circuits before any dereference. What the caller must guarantee is
-/// that BYOND is not concurrently reallocating the table - call this from a
-/// BYOND thread (a hook body or a DM-invoked export), never from a background
-/// one.
+/// that BYOND is not concurrently reallocating the table - call this only
+/// while DM is stopped, from a BYOND thread (a hook body or a DM-invoked
+/// export) or a thread that call starts and joins, never from one that runs
+/// while DM does.
 pub unsafe fn resolve_string(id: u32) -> Option<String> {
 	let mut out = String::new();
 	resolve_string_into(id, &mut out).then_some(out)

@@ -17,7 +17,13 @@ use byond_heap::test_heap::{
 	TYPE_OBJ, TYPE_REAGENTS, VAR_HELD_REF, VAR_NAME, VAR_REAGENT_LIST, VICTIM, WAITING_PROC_ID,
 };
 
-use super::{HolderKind, ListOwnerSlot, ListSlot, ProcField, ScanReport, VIS_LOCS_SLOT, run};
+use byond_heap::walk;
+
+use super::{
+	HolderKind, ListOwnerSlot, ListSlot, ProcField, ScanReport, VIS_LOCS_SLOT, VictimVisitor,
+	list_pass::{merge_list_parts, walk_lists_split},
+	run,
+};
 
 /// Every direct hit, as (holder kind, holder id, var name id).
 fn direct_hits(report: &ScanReport) -> Vec<(HolderKind, u32, u32)> {
@@ -155,6 +161,49 @@ fn a_victim_nothing_holds_reports_nothing() {
 	// pass the assertion above for the wrong reason.
 	assert_eq!(report.datum.table_count, test_heap::heap().datum_slots);
 	assert_eq!(report.datum.skipped_deleting, 1);
+}
+
+/// Everything the list pass leaves behind for the owner search and the report.
+fn list_pass_state(v: &VictimVisitor) -> String {
+	format!("{:?}", (&v.report, &v.list_edges, &v.leaking))
+}
+
+fn serial_list_pass() -> String {
+	test_heap::heap();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	unsafe { walk::walk_lists(&mut v) };
+	list_pass_state(&v)
+}
+
+#[test]
+fn ranges_merged_out_of_order_still_match_the_serial_walk() {
+	// One list per range, walked back to front, so the parts reach the merge
+	// in the worst order. The fixture's two edges (list 0 -> 1, then list 1's
+	// assoc value -> 2) come from different ranges, so a merge that skipped
+	// the sort would swap them.
+	let expected = serial_list_pass();
+	let count = unsafe { walk::list_table_len() }.expect("fake heap has a list table");
+	let parts = (0..count)
+		.rev()
+		.map(|id| {
+			let mut part = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+			let stats = unsafe { walk::walk_list_range(id..id + 1, &mut part) };
+			(id, stats, part)
+		})
+		.collect();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	merge_list_parts(&mut v, parts);
+	assert_eq!(list_pass_state(&v), expected);
+}
+
+#[test]
+fn a_threaded_list_pass_matches_the_serial_walk() {
+	// 3 threads cut 7 lists into ranges of one, so an off-by-one at a range
+	// end drops or repeats a list.
+	let expected = serial_list_pass();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	unsafe { walk_lists_split(&mut v, 3) };
+	assert_eq!(list_pass_state(&v), expected);
 }
 
 /// The sleeping proc's list-owner rows, as (field, local index, list id).

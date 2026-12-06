@@ -580,7 +580,7 @@ pub unsafe fn run(leaked_tag: u32, leaked_data: u32) -> ScanReport {
 
 	// Pass 1: find list IDs that directly contain the victim, and harvest every
 	// list-to-list edge on the way past so the BFS below never rescans.
-	walk::walk_lists(&mut visitor);
+	list_pass::walk_lists_split(&mut visitor, list_pass::list_pass_threads());
 
 	// BFS: expand to the full transitive set of lists that (directly or
 	// indirectly) contain the victim. Each iteration finds lists whose vector
@@ -625,6 +625,7 @@ pub unsafe fn run(leaked_tag: u32, leaked_data: u32) -> ScanReport {
 	visitor.report
 }
 
+mod list_pass;
 #[cfg(test)]
 mod scan_over_fake_heap;
 

@@ -31,13 +31,14 @@
 //!    table, so it has to exist.
 //! 2. **BYOND must not be mutating its heap concurrently.** Nothing below takes
 //!    a lock, so a walk racing an allocation reads a torn table. Call these
-//!    from a BYOND thread with DM stopped - inside a hook body, or from a DM
-//!    export - and never from a background thread.
+//!    only while DM is stopped: from a BYOND thread inside a hook body or a DM
+//!    export, or from threads that call starts and joins before it returns
+//!    (`std::thread::scope`). Never from a thread that runs while DM does.
 //!
 //! Corrupt-but-quiescent data is handled: bad pointers, impossible lengths and
 //! cyclic assoc trees are all bounded rather than trusted.
 
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 use serde::Serialize;
 
@@ -472,7 +473,7 @@ pub(crate) unsafe fn walk_varblock(
 /// Walk one `vis_contents` / `vis_locs` vector's live elements. Returns the
 /// number visited, which is 0 for a null, empty, or rejected vector.
 ///
-/// The guards mirror `walk_lists_inner`'s, because the failure modes are the
+/// The guards mirror `walk_list_range`'s, because the failure modes are the
 /// same: `count > allocated` is mid-resize garbage, and an implausible `count`
 /// is a corrupt slot. What differs is that nothing else in the walk will ever
 /// reach this storage - a `ValueVector` carries no list-table id - so a slot
@@ -747,20 +748,44 @@ pub unsafe fn walk_lists(visitor: &mut impl HeapVisitor) {
 }
 
 unsafe fn walk_lists_inner(visitor: &mut impl HeapVisitor) {
-	let mut stats = TableStats::default();
-	if !globals::list_available() {
-		visitor.table_done(HolderKind::List, &stats);
-		return;
-	}
-	let table_base = *globals::list_table_ptr();
-	if table_base.is_null() {
-		visitor.table_done(HolderKind::List, &stats);
-		return;
-	}
-	let count = *globals::list_table_count() as usize;
-	stats.table_count = count;
+	let stats = match list_table_len() {
+		Some(count) => walk_list_range(0..count, visitor),
+		None => TableStats::default(),
+	};
+	visitor.table_done(HolderKind::List, &stats);
+}
 
-	for id in 0..count {
+/// How many slots the list table has, or `None` when it is unavailable on
+/// this build or not allocated yet.
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+pub unsafe fn list_table_len() -> Option<usize> {
+	if !globals::list_available() || (*globals::list_table_ptr()).is_null() {
+		return None;
+	}
+	Some(*globals::list_table_count() as usize)
+}
+
+/// Walk the lists whose ids fall in `ids`, exactly as [`walk_lists`] walks
+/// them, but without calling `table_done`: the range's stats come back
+/// instead, with `table_count` set to `ids.len()`, so a caller that splits the
+/// table across threads can sum the ranges and report the table once.
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+/// `ids` must lie within `0..list_table_len()`, which must have returned
+/// `Some`.
+pub unsafe fn walk_list_range(ids: Range<usize>, visitor: &mut impl HeapVisitor) -> TableStats {
+	let mut stats = TableStats {
+		table_count: ids.len(),
+		..TableStats::default()
+	};
+	let table_base = *globals::list_table_ptr();
+
+	for id in ids {
 		let raw_list = *table_base.add(id) as *const RawList;
 		if raw_list.is_null() {
 			continue;
@@ -842,7 +867,7 @@ unsafe fn walk_lists_inner(visitor: &mut impl HeapVisitor) {
 			);
 		}
 	}
-	visitor.table_done(HolderKind::List, &stats);
+	stats
 }
 
 /// Walk every alist's assoc BST.
