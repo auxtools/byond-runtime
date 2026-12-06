@@ -39,9 +39,18 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target ${{ matrix.target }} --no-self-update
           rustup default "$RUST_VERSION"
       # nextest runs each test in its own process, which byond-tracy's clock tests need
-      - name: Install cargo-nextest
-        working-directory: ${{ runner.temp }}
-        run: cargo install cargo-nextest --locked
+      # nextest's own prebuilt binary; the install scripts check its SHA-256
+      - name: Install cargo-nextest (Linux)
+        if: runner.os == 'Linux'
+        env:
+          NEXTEST_INSTALL_VERSION: '0.9'
+        run: curl -LsSf https://get.nexte.st/install.sh | sh
+      - name: Install cargo-nextest (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NEXTEST_INSTALL_VERSION: '0.9'
+        run: irm https://get.nexte.st/install.ps1 | iex
       - run: cargo nextest run --locked --workspace --target ${{ matrix.target }}
       - run: cargo test --locked --workspace --doc --target ${{ matrix.target }}
       - run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
