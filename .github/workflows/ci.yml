@@ -38,7 +38,12 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target ${{ matrix.target }} --no-self-update
           rustup default "$RUST_VERSION"
-      - run: cargo test --locked --workspace --target ${{ matrix.target }}
+      # nextest runs each test in its own process, which byond-tracy's clock tests need
+      - name: Install cargo-nextest
+        working-directory: ${{ runner.temp }}
+        run: cargo install cargo-nextest --locked
+      - run: cargo nextest run --locked --workspace --target ${{ matrix.target }}
+      - run: cargo test --locked --workspace --doc --target ${{ matrix.target }}
       - run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
   build-linux:
