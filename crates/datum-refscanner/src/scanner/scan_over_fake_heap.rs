@@ -17,12 +17,14 @@ use byond_heap::test_heap::{
 	TYPE_OBJ, TYPE_REAGENTS, VAR_HELD_REF, VAR_NAME, VAR_REAGENT_LIST, VICTIM, WAITING_PROC_ID,
 };
 
-use byond_heap::walk;
+use byond_heap::walk::{self, TurfBudget};
 
 use super::{
 	HolderKind, ListOwnerSlot, ListSlot, ProcField, ScanReport, VIS_LOCS_SLOT, VictimVisitor,
-	list_pass::{merge_list_parts, walk_lists_split},
-	run,
+	expand_owners,
+	holder_pass::{HolderJobs, Job, merge_holder_parts, run_job},
+	list_pass::merge_list_parts,
+	run, split, walk_holders_serial,
 };
 
 /// Every direct hit, as (holder kind, holder id, var name id).
@@ -196,14 +198,65 @@ fn ranges_merged_out_of_order_still_match_the_serial_walk() {
 	assert_eq!(list_pass_state(&v), expected);
 }
 
-#[test]
-fn a_threaded_list_pass_matches_the_serial_walk() {
-	// 3 threads cut 7 lists into ranges of one, so an off-by-one at a range
-	// end drops or repeats a list.
-	let expected = serial_list_pass();
+/// The whole scan's report on one thread, through the serial walks.
+fn serial_scan() -> String {
+	test_heap::heap();
 	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
-	unsafe { walk_lists_split(&mut v, 3) };
-	assert_eq!(list_pass_state(&v), expected);
+	unsafe { walk::walk_lists(&mut v) };
+	expand_owners(&mut v);
+	unsafe { walk_holders_serial(&mut v) };
+	format!("{:?}", v.report)
+}
+
+#[test]
+fn a_threaded_scan_matches_the_serial_scan() {
+	// 3 threads cut 7 lists, 4 datum slots and 4 turf buckets into ranges of
+	// one, so an off-by-one at a range end drops or repeats a slot.
+	let expected = serial_scan();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	unsafe { split::scan(&mut v, 3) };
+	assert_eq!(format!("{:?}", v.report), expected);
+}
+
+#[test]
+fn holder_jobs_merged_out_of_order_still_match_the_serial_scan() {
+	// Run on one thread, back to front, because with this few slots the
+	// calling thread can take every job before a helper starts, which would
+	// hide a merge that skipped the sort.
+	let expected = serial_scan();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	unsafe { walk::walk_lists(&mut v) };
+	expand_owners(&mut v);
+	let jobs = unsafe { HolderJobs::new(3) };
+	let datum_jobs = jobs
+		.jobs
+		.iter()
+		.filter(|job| matches!(job, Job::Instances(HolderKind::Datum, _)))
+		.count();
+	assert!(datum_jobs > 1, "the datum table must be cut into ranges");
+	let parts = (0..jobs.jobs.len())
+		.rev()
+		.map(|index| {
+			let mut part = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+			part.list_targets = v.list_targets.clone();
+			unsafe { run_job(&jobs.jobs[index], &jobs.budget, &mut part) };
+			(index, part.report)
+		})
+		.collect();
+	merge_holder_parts(&mut v.report, parts);
+	assert_eq!(format!("{:?}", v.report), expected);
+}
+
+#[test]
+fn a_threaded_scan_whose_turf_budget_runs_out_still_matches_the_serial_scan() {
+	// One node for a table of three, so some range drops nodes the serial scan
+	// walks, and the scan has to notice and walk again.
+	let expected = serial_scan();
+	let mut v = VictimVisitor::new(VICTIM.tag & 0xFF, VICTIM.data);
+	let mut jobs = unsafe { HolderJobs::new(3) };
+	jobs.budget = TurfBudget::with_nodes(1);
+	unsafe { split::scan_with(&mut v, 3, jobs) };
+	assert_eq!(format!("{:?}", v.report), expected);
 }
 
 /// The sleeping proc's list-owner rows, as (field, local index, list id).

@@ -161,15 +161,30 @@ impl ScanReport {
 			|| !self.suspended_proc_findings.is_empty()
 			|| !self.suspended_proc_list_owners.is_empty()
 	}
+
+	fn stats_mut(&mut self, kind: HolderKind) -> &mut TableStats {
+		match kind {
+			HolderKind::Datum => &mut self.datum,
+			HolderKind::AtomA => &mut self.atom_a,
+			HolderKind::AtomB => &mut self.atom_b,
+			HolderKind::Area => &mut self.area,
+			HolderKind::Image => &mut self.image,
+			HolderKind::Client => &mut self.client,
+			HolderKind::GlobalVar => &mut self.global_vars,
+			HolderKind::List => &mut self.list,
+			HolderKind::Turf => &mut self.turf,
+			HolderKind::Alist => &mut self.alist,
+		}
+	}
 }
 
 /// Collects everything that still points at one victim `Value`.
 ///
 /// Runs over two passes with different state: during the list pass
 /// `list_targets` is empty and the visitor only records edges and direct
-/// hits; [`run`] then fills `list_targets` with the transitive leaking set
-/// before the instance passes, which is what lets a datum var holding an
-/// *intermediate* list be reported as an owner.
+/// hits; [`expand_owners`] then fills `list_targets` with the transitive
+/// leaking set before the instance passes, which is what lets a datum var
+/// holding an *intermediate* list be reported as an owner.
 struct VictimVisitor {
 	leaked_tag: u32,
 	leaked_data: u32,
@@ -409,9 +424,9 @@ impl VictimVisitor {
 						});
 				}
 				// Same shape as `named_slot`'s owner check, and it only works
-				// because `run` walks suspended procs *after* filling
-				// `list_targets` - move that call above the BFS and every row
-				// here quietly vanishes.
+				// because the scan walks suspended procs *after*
+				// `expand_owners` fills `list_targets` - move that walk above
+				// the owner search and every row here quietly vanishes.
 				if tag == TAG_LIST && self.list_targets.contains(&data) {
 					self.report
 						.suspended_proc_list_owners
@@ -525,18 +540,7 @@ impl HeapVisitor for VictimVisitor {
 			// the only writer.
 			stats.varblocks = self.leaking.len();
 		}
-		match kind {
-			HolderKind::Datum => self.report.datum = stats,
-			HolderKind::AtomA => self.report.atom_a = stats,
-			HolderKind::AtomB => self.report.atom_b = stats,
-			HolderKind::Area => self.report.area = stats,
-			HolderKind::Image => self.report.image = stats,
-			HolderKind::Client => self.report.client = stats,
-			HolderKind::GlobalVar => self.report.global_vars = stats,
-			HolderKind::List => self.report.list = stats,
-			HolderKind::Turf => self.report.turf = stats,
-			HolderKind::Alist => self.report.alist = stats,
-		}
+		*self.report.stats_mut(kind) = stats;
 	}
 }
 
@@ -577,14 +581,19 @@ fn expand_list_owner_edges(
 /// hook, which is where the caller already is.
 pub unsafe fn run(leaked_tag: u32, leaked_data: u32) -> ScanReport {
 	let mut visitor = VictimVisitor::new(leaked_tag & 0xFF, leaked_data);
+	// The list pass finds the lists that directly contain the victim and
+	// harvests every list-to-list edge on the way past, so the owner search
+	// never rescans; then every other pass runs with the search's result.
+	split::scan(&mut visitor, split::scan_threads());
+	visitor.report
+}
 
-	// Pass 1: find list IDs that directly contain the victim, and harvest every
-	// list-to-list edge on the way past so the BFS below never rescans.
-	list_pass::walk_lists_split(&mut visitor, list_pass::list_pass_threads());
-
-	// BFS: expand to the full transitive set of lists that (directly or
-	// indirectly) contain the victim. Each iteration finds lists whose vector
-	// slots or assoc values point at a newly-discovered leaking list.
+/// Expand the lists the list pass found to the full transitive set of lists
+/// that (directly or indirectly) contain the victim, recording each owning
+/// list on the way, and hand that set to the passes after it as
+/// `list_targets`, so vars holding any intermediate list in the chain are
+/// reported as owners.
+fn expand_owners(visitor: &mut VictimVisitor) {
 	let edges = std::mem::take(&mut visitor.list_edges);
 	let mut all_leaking = std::mem::take(&mut visitor.leaking);
 	if !all_leaking.is_empty() {
@@ -606,28 +615,33 @@ pub unsafe fn run(leaked_tag: u32, leaked_data: u32) -> ScanReport {
 		);
 	}
 
-	// The remaining passes receive the full transitive leaking set so that vars
-	// holding any intermediate list in the chain are reported as owners.
 	visitor.list_targets = all_leaking;
-
-	walk::walk_globals(&mut visitor);
-	walk::walk_instances(&mut visitor);
-	walk::walk_clients(&mut visitor);
-	walk::walk_suspended_procs(&mut visitor);
-	walk::walk_client_waits(&mut visitor);
-	// Last, and that ordering is load-bearing twice over: `list_targets` is
-	// populated by now, so a tile var or alist entry holding an intermediate
-	// leaking list reports as an owner; and running last means these can only
-	// take near-miss slots the other walks left unused.
-	walk::walk_turfs(&mut visitor);
-	walk::walk_alists(&mut visitor);
-
-	visitor.report
 }
 
+/// Every pass after the owner search, on the calling thread, in the order the
+/// threaded scan joins its results in. The threaded scan falls back to this
+/// when the turf budget runs out.
+///
+/// # Safety
+///
+/// Same as [`run`].
+unsafe fn walk_holders_serial(visitor: &mut VictimVisitor) {
+	walk::walk_globals(visitor);
+	walk::walk_instances(visitor);
+	walk::walk_clients(visitor);
+	walk::walk_suspended_procs(visitor);
+	walk::walk_client_waits(visitor);
+	// Last, so these can only take near-miss slots the other walks left
+	// unused.
+	walk::walk_turfs(visitor);
+	walk::walk_alists(visitor);
+}
+
+mod holder_pass;
 mod list_pass;
 #[cfg(test)]
 mod scan_over_fake_heap;
+mod split;
 
 #[cfg(test)]
 mod tests {
@@ -1011,8 +1025,9 @@ mod tests {
 
 	#[test]
 	fn a_turf_var_holding_the_victim_is_a_finding() {
-		// Turf values arrive as ordinary `Site::Var`s off `walk_varblock`, so
-		// this fails only if `walk_turfs` stops being driven from `run`.
+		// Turf values arrive as ordinary `Site::Var`s off `walk_varblock`, so a
+		// turf holder must report like any other var. Whether the scan walks
+		// turfs at all is `scan_over_fake_heap`'s job.
 		let mut v = VictimVisitor::new(0x21, 4242);
 		let h = holder(HolderKind::Turf, 14732, u32::MAX);
 

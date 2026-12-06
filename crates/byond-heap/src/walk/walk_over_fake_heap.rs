@@ -16,8 +16,9 @@ use crate::{
 	},
 	walk::{
 		HeapVisitor, Holder, HolderKind, ListRef, ListWalkStatus, ProcField, Site, TableStats,
-		VisField, walk_alists, walk_client_waits, walk_globals, walk_instances, walk_lists,
-		walk_suspended_procs, walk_turfs,
+		TurfBudget, VisField, instance_table_len, turf_bucket_count, walk_alists,
+		walk_client_waits, walk_globals, walk_instance_range, walk_instances, walk_lists,
+		walk_suspended_procs, walk_turf_range, walk_turfs,
 	},
 };
 
@@ -73,6 +74,7 @@ struct Recorder {
 	seen: Vec<Seen>,
 	lists: Vec<(u32, u32, bool, ListWalkStatus)>, // id, allocated, capacity_sane, status
 	instances: Vec<(HolderKind, u32)>,
+	storage_nodes: usize,
 	stats: Vec<(HolderKind, TableStats)>,
 }
 
@@ -154,6 +156,10 @@ impl HeapVisitor for Recorder {
 		self.instances.push((holder.kind, holder.id));
 	}
 
+	unsafe fn visit_storage_node(&mut self, _kind: HolderKind, _node: *const u8) {
+		self.storage_nodes += 1;
+	}
+
 	fn table_done(&mut self, kind: HolderKind, stats: &TableStats) {
 		self.stats.push((kind, *stats));
 	}
@@ -185,6 +191,59 @@ fn record_alists() -> Recorder {
 	let mut r = Recorder::default();
 	unsafe { walk_alists(&mut r) };
 	r
+}
+
+fn add_stats(sum: &mut TableStats, part: TableStats) {
+	sum.table_count += part.table_count;
+	sum.live_objects += part.live_objects;
+	sum.skipped_deleting += part.skipped_deleting;
+	sum.varblocks += part.varblocks;
+	sum.var_entries += part.var_entries;
+}
+
+#[test]
+fn one_slot_instance_ranges_see_what_the_whole_table_walk_sees() {
+	let whole = record_instances();
+	let mut ranges = Recorder::default();
+	for kind in [
+		HolderKind::Datum,
+		HolderKind::AtomA,
+		HolderKind::AtomB,
+		HolderKind::Area,
+		HolderKind::Image,
+	] {
+		let mut sum = TableStats::default();
+		for id in 0..unsafe { instance_table_len(kind) }.unwrap_or(0) {
+			add_stats(&mut sum, unsafe {
+				walk_instance_range(kind, id..id + 1, &mut ranges)
+			});
+		}
+		assert_eq!(format!("{sum:?}"), format!("{:?}", whole.table(kind)));
+	}
+	assert_eq!(ranges.seen, whole.seen);
+	assert_eq!(ranges.instances, whole.instances);
+}
+
+#[test]
+fn one_bucket_turf_ranges_see_what_the_whole_table_walk_sees() {
+	let whole = record_turfs();
+	let mut ranges = Recorder::default();
+	let budget = TurfBudget::new();
+	let mut sum = TableStats::default();
+	for bucket in 0..unsafe { turf_bucket_count() }.expect("fake heap has a turf table") {
+		add_stats(&mut sum, unsafe {
+			walk_turf_range(bucket..bucket + 1, &budget, &mut ranges)
+		});
+	}
+	assert_eq!(
+		format!("{sum:?}"),
+		format!("{:?}", whole.table(HolderKind::Turf))
+	);
+	assert_eq!(ranges.seen, whole.seen);
+	// The census charges each tracking node's bytes through this callback.
+	assert_eq!(ranges.storage_nodes, test_heap::heap().turf_nodes);
+	assert_eq!(ranges.storage_nodes, whole.storage_nodes);
+	assert!(!budget.cut());
 }
 
 #[test]

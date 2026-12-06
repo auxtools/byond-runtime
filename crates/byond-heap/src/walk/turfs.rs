@@ -16,6 +16,11 @@
 //! counts and the `GetServerMemUsage` comparison exactly where they were; this
 //! closes an ownership gap, not a byte gap.
 
+use std::{
+	ops::Range,
+	sync::atomic::{AtomicBool, AtomicU32, Ordering},
+};
+
 use crate::{
 	globals,
 	raw_types::TurfVarNode,
@@ -54,57 +59,164 @@ fn bucket_count_sane(count: usize) -> bool {
 /// BYOND quiescent.
 pub unsafe fn walk_turfs(visitor: &mut impl HeapVisitor) {
 	let t = std::time::Instant::now();
-	walk_turfs_inner(visitor);
+	let stats = match turf_bucket_count() {
+		Some(count) => walk_turf_range(0..count, &TurfBudget::new(), visitor),
+		None => TableStats::default(),
+	};
+	visitor.table_done(HolderKind::Turf, &stats);
 	debug_line!("scan turfs: {}ms", t.elapsed().as_millis());
 }
 
-unsafe fn walk_turfs_inner(visitor: &mut impl HeapVisitor) {
-	let mut stats = TableStats::default();
-	if !globals::turf_available() {
-		visitor.table_done(HolderKind::Turf, &stats);
-		return;
-	}
-	let buckets = *globals::turf_var_table();
-	if buckets.is_null() {
-		visitor.table_done(HolderKind::Turf, &stats);
-		return;
+/// How many buckets the turf table has, or `None` when it is unavailable on
+/// this build, not allocated yet, or its size fails the sanity check.
+///
+/// # Safety
+///
+/// See the module-level safety contract in [`crate::walk`]: symbols resolved,
+/// BYOND quiescent.
+pub unsafe fn turf_bucket_count() -> Option<usize> {
+	if !globals::turf_available() || (*globals::turf_var_table()).is_null() {
+		return None;
 	}
 	// The array length is `mask + 1` by construction: BYOND stores the mask,
 	// increments the same register, stores that as the count, then shifts it
 	// into the malloc size. Reading the mask rather than the count is
 	// deliberate - see byond_scan's census catalog.
 	let mask = *globals::cell_hash_bucket_mask() as usize;
-	let Some(count) = mask.checked_add(1).filter(|c| bucket_count_sane(*c)) else {
+	let count = mask.checked_add(1).filter(|c| bucket_count_sane(*c));
+	if count.is_none() {
 		debug_line!("walk_turfs: implausible bucket mask {mask:#X}; skipping");
-		visitor.table_done(HolderKind::Turf, &stats);
-		return;
-	};
+	}
+	count
+}
+
+/// The node budget for one walk of the turf table, shared by every range of it
+/// when the table is split across threads, so the cap stays
+/// `MAX_TURF_NODES` for the whole table rather than per range.
+pub struct TurfBudget {
+	left: AtomicU32,
+	cut: AtomicBool,
+}
+
+/// How many nodes a range takes from the shared budget at once. A range gives
+/// back what it did not use when it finishes, so at most this many per
+/// running range sit unused at any moment.
+const CLAIM_CHUNK: u32 = 1024;
+
+impl TurfBudget {
+	#[must_use]
+	pub fn new() -> Self {
+		Self::with_nodes(MAX_TURF_NODES)
+	}
+
+	/// A budget of `nodes` instead of the real cap, for a caller testing how it
+	/// handles [`TurfBudget::cut`] on a small heap.
+	#[must_use]
+	pub fn with_nodes(nodes: u32) -> Self {
+		Self {
+			left: AtomicU32::new(nodes),
+			cut: AtomicBool::new(false),
+		}
+	}
+
+	/// Whether some chain was dropped because the budget ran out. With several
+	/// ranges walking at once, which nodes went unwalked then depends on
+	/// thread timing, so a caller that needs the serial result has to walk
+	/// again.
+	#[must_use]
+	pub fn cut(&self) -> bool {
+		self.cut.load(Ordering::Relaxed)
+	}
+
+	fn claim(&self, nodes: u32) -> u32 {
+		self.left
+			.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+				(left != 0).then(|| left - left.min(nodes))
+			})
+			.map_or(0, |left| left.min(nodes))
+	}
+}
+
+impl Default for TurfBudget {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+/// Nodes one range has taken from a [`TurfBudget`] and not used yet; the
+/// unused ones go back on drop.
+struct NodeClaim<'a> {
+	budget: &'a TurfBudget,
+	held: u32,
+}
+
+impl<'a> NodeClaim<'a> {
+	fn new(budget: &'a TurfBudget) -> Self {
+		Self { budget, held: 0 }
+	}
+
+	/// Take one node, or set the budget's `cut` flag and say no.
+	fn take_one(&mut self) -> bool {
+		if self.held == 0 {
+			self.held = self.budget.claim(CLAIM_CHUNK);
+			if self.held == 0 {
+				self.budget.cut.store(true, Ordering::Relaxed);
+				return false;
+			}
+		}
+		self.held -= 1;
+		true
+	}
+}
+
+impl Drop for NodeClaim<'_> {
+	fn drop(&mut self) {
+		self.budget.left.fetch_add(self.held, Ordering::Relaxed);
+	}
+}
+
+/// Walk the buckets in `buckets` as [`walk_turfs`] walks them, drawing nodes
+/// from `budget`, but without calling `table_done`: same contract as
+/// [`crate::walk::walk_list_range`], with `table_count` counting buckets.
+///
+/// # Safety
+///
+/// See the module-level safety contract in [`crate::walk`]: symbols resolved,
+/// BYOND quiescent. `buckets` must lie within `0..turf_bucket_count()`, which
+/// must have returned `Some`.
+pub unsafe fn walk_turf_range(
+	buckets: Range<usize>,
+	budget: &TurfBudget,
+	visitor: &mut impl HeapVisitor,
+) -> TableStats {
 	// A 4-byte pointer array, so the caller's `4 * table_count` overhead charge
 	// is exactly right. Note BYOND charges 8 * count for this pair of globals
 	// because a second, parallel array shares the sizing; we walk only this
 	// one.
-	stats.table_count = count;
-
+	let mut stats = TableStats {
+		table_count: buckets.len(),
+		..TableStats::default()
+	};
+	let table = *globals::turf_var_table();
+	let mut claim = NodeClaim::new(budget);
 	// On a map big enough that `map_cell_count >= 520192`, BYOND's own lookup
 	// truncates the mask to 16 bits, so buckets above 0xFFFF never get
 	// populated. Walking them is still in-bounds - they are just
 	// guaranteed-empty - so this costs a pointer read each and nothing else.
-	let mut budget = MAX_TURF_NODES;
-	for i in 0..count {
-		let head = *buckets.add(i);
-		walk_bucket_chain(head, &mut budget, &mut stats, visitor);
+	for i in buckets {
+		walk_bucket_chain(*table.add(i), &mut claim, &mut stats, visitor);
 	}
-	visitor.table_done(HolderKind::Turf, &stats);
+	stats
 }
 
 /// Walk one bucket's chain.
 ///
-/// Split out from [`walk_turfs_inner`] so a corrupt or cyclic chain can be
+/// Split out from [`walk_turf_range`] so a corrupt or cyclic chain can be
 /// tested on hand-built nodes - putting a 65k-node cycle in the shared fake
 /// heap would poison every other turf assertion's counters.
 unsafe fn walk_bucket_chain(
 	head: *const TurfVarNode,
-	budget: &mut u32,
+	claim: &mut NodeClaim<'_>,
 	stats: &mut TableStats,
 	visitor: &mut impl HeapVisitor,
 ) {
@@ -119,12 +231,11 @@ unsafe fn walk_bucket_chain(
 			debug_line!("walk_turfs: bogus chain pointer {cur:p}; dropping bucket");
 			return;
 		}
-		if steps >= MAX_TURF_CHAIN_LEN || *budget == 0 {
+		if steps >= MAX_TURF_CHAIN_LEN || !claim.take_one() {
 			debug_line!("walk_turfs: chain budget exhausted; dropping rest of bucket");
 			return;
 		}
 		steps += 1;
-		*budget -= 1;
 
 		let node = &*cur;
 		stats.live_objects += 1;
@@ -154,9 +265,11 @@ unsafe fn walk_bucket_chain(
 
 #[cfg(test)]
 mod tests {
+	use std::sync::atomic::Ordering;
+
 	use super::{
-		MAX_SANE_TURF_BUCKETS, MAX_TURF_CHAIN_LEN, MAX_TURF_NODES, bucket_count_sane,
-		walk_bucket_chain,
+		MAX_SANE_TURF_BUCKETS, MAX_TURF_CHAIN_LEN, MAX_TURF_NODES, NodeClaim, TurfBudget,
+		bucket_count_sane, walk_bucket_chain,
 	};
 	use crate::{
 		raw_types::{TurfVarNode, Value, VarArrayEntry, VarBlock},
@@ -218,38 +331,99 @@ mod tests {
 		}));
 		node.next = &raw const *node;
 
-		let mut budget = MAX_TURF_NODES;
+		let budget = TurfBudget::new();
 		let mut stats = TableStats::default();
 		let mut visitor = Counter::default();
 		unsafe {
-			walk_bucket_chain(&raw const *node, &mut budget, &mut stats, &mut visitor);
+			walk_bucket_chain(
+				&raw const *node,
+				&mut NodeClaim::new(&budget),
+				&mut stats,
+				&mut visitor,
+			);
 		}
 		assert_eq!(
-			MAX_TURF_NODES - budget,
+			MAX_TURF_NODES - budget.left.load(Ordering::Relaxed),
 			MAX_TURF_CHAIN_LEN,
 			"the per-chain cap, not the global budget, must be what stops a cycle"
 		);
 		assert_eq!(stats.live_objects, MAX_TURF_CHAIN_LEN as usize);
+		assert!(!budget.cut(), "a chain cap is not the budget running out");
 	}
 
 	#[test]
 	fn a_bogus_chain_head_is_skipped_rather_than_dereferenced() {
 		// What a mis-resolved bucket array looks like. Dereferencing this
 		// faults, so "no values visited and no crash" is the whole assertion.
-		let mut budget = MAX_TURF_NODES;
+		let budget = TurfBudget::new();
 		let mut stats = TableStats::default();
 		let mut visitor = Counter::default();
 		unsafe {
 			walk_bucket_chain(
 				0x1234 as *const TurfVarNode,
-				&mut budget,
+				&mut NodeClaim::new(&budget),
 				&mut stats,
 				&mut visitor,
 			);
 		}
 		assert_eq!(visitor.values, 0);
 		assert_eq!(stats.live_objects, 0);
-		assert_eq!(budget, MAX_TURF_NODES);
+		assert_eq!(budget.left.load(Ordering::Relaxed), MAX_TURF_NODES);
+	}
+
+	/// A chain of `len` good nodes, each holding one var.
+	fn chain(len: usize) -> *const TurfVarNode {
+		(0..len).fold(std::ptr::null(), |next, cell| {
+			&raw const *Box::leak(Box::new(TurfVarNode {
+				cell: cell as u32,
+				next,
+				var_block: empty_block(),
+			}))
+		})
+	}
+
+	#[test]
+	fn a_finished_range_gives_its_unused_nodes_back() {
+		// The first claim takes all 3 nodes and uses 1. Without the refund the
+		// second range would find the budget empty and drop both its nodes.
+		let budget = TurfBudget::with_nodes(3);
+		let mut first = TableStats::default();
+		let mut second = TableStats::default();
+		let mut visitor = Counter::default();
+		unsafe {
+			walk_bucket_chain(
+				chain(1),
+				&mut NodeClaim::new(&budget),
+				&mut first,
+				&mut visitor,
+			);
+			walk_bucket_chain(
+				chain(2),
+				&mut NodeClaim::new(&budget),
+				&mut second,
+				&mut visitor,
+			);
+		}
+		assert_eq!(first.live_objects, 1);
+		assert_eq!(second.live_objects, 2);
+		assert!(!budget.cut());
+	}
+
+	#[test]
+	fn running_out_of_budget_sets_cut() {
+		let budget = TurfBudget::with_nodes(1);
+		let mut stats = TableStats::default();
+		let mut visitor = Counter::default();
+		unsafe {
+			walk_bucket_chain(
+				chain(2),
+				&mut NodeClaim::new(&budget),
+				&mut stats,
+				&mut visitor,
+			);
+		}
+		assert_eq!(stats.live_objects, 1);
+		assert!(budget.cut());
 	}
 
 	#[test]
@@ -262,11 +436,16 @@ mod tests {
 			next: 0x40 as *const TurfVarNode,
 			var_block: empty_block(),
 		}));
-		let mut budget = MAX_TURF_NODES;
+		let budget = TurfBudget::new();
 		let mut stats = TableStats::default();
 		let mut visitor = Counter::default();
 		unsafe {
-			walk_bucket_chain(&raw const *node, &mut budget, &mut stats, &mut visitor);
+			walk_bucket_chain(
+				&raw const *node,
+				&mut NodeClaim::new(&budget),
+				&mut stats,
+				&mut visitor,
+			);
 		}
 		assert_eq!(visitor.values, 1);
 		assert_eq!(stats.live_objects, 1);

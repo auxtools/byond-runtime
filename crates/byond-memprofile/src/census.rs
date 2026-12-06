@@ -601,10 +601,10 @@ pub struct Census {
 	/// because alists have their own id space; folding them together would
 	/// credit alist 3's nodes to list 3.
 	pub alist_assoc_nodes: u64,
-	/// Whether `walk_turfs` actually ran. False on Linux, on a build where the
-	/// recipes did not resolve, and on any caller that did not opt into the
-	/// census catalog - in all three cases turf var blocks are still a blind
-	/// spot and the report has to keep saying so.
+	/// Whether `walk_turfs` actually ran. False on a build where the recipes
+	/// did not resolve, and on any caller that did not opt into the census
+	/// catalog - in both cases turf var blocks are still a blind spot and the
+	/// report has to keep saying so.
 	pub turfs_walked: bool,
 	/// Whether `walk_alists` actually ran. Same reasoning.
 	pub alists_walked: bool,

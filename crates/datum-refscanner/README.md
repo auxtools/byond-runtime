@@ -157,9 +157,9 @@ writing it - so if they were skipped, a victim held **only** in a turf var or
 an alist was reported as having no remaining references when it did.
 
 `hook.rs` resolves with `ExtraCatalog::Census`, which costs four extra
-whole-image signature scans once at hook install, and `scanner::run` drives
-`walk_turfs` and `walk_alists` last, after the list-owner BFS has filled
-`list_targets`. Findings surface as the `turf` and `alist` holder kinds;
+whole-image signature scans once at hook install, and the scan walks turfs and
+alists after the list-owner BFS has filled `list_targets`, joining their
+results last. Findings surface as the `turf` and `alist` holder kinds;
 `refscanner.dm` renders both through its catch-all arm.
 
 Turf findings carry the map cell as their holder id and no typepath
@@ -304,10 +304,13 @@ pregame (516.1687, measured 2026-12-06) one scan read:
 - 1,019,738 obj vars
 - 55,867 global slots
 
-It took 115 to 156 ms on Windows and 102 to 123 ms on Linux. The list table is
-walked on up to 16 threads (16 to 25 ms of that); everything else runs on the
-calling thread, and turfs are the biggest part (47 to 71 ms on Windows). The hook can scan twice for one delete, so do not leave the scanner
-armed or run it for unrelated hard deletes.
+It took 27 to 34 ms on Windows and 39 to 50 ms on Linux, on up to 16 threads.
+The list table is cut into id ranges and walked first (14 to 28 ms); after the
+owner search, every other pass runs as one queue of jobs, with the datum, atom
+and turf tables cut into ranges (11 to 19 ms). The results are joined in the
+order one thread would have found them, so the report is the same either way.
+The hook can scan twice for one delete, so do not leave the scanner armed or
+run it for unrelated hard deletes.
 
 ## Typepath Resolution
 

@@ -533,7 +533,7 @@ unsafe fn walk_vis_vector(
 /// See the module-level safety contract: symbols resolved, BYOND quiescent.
 pub unsafe fn walk_instances(visitor: &mut impl HeapVisitor) {
 	let t = Instant::now();
-	walk_datum_table(visitor);
+	walk_instance_table(HolderKind::Datum, visitor);
 	debug_line!("scan datums: {}ms", t.elapsed().as_millis());
 
 	for spec in &ATOM_SCANS {
@@ -543,25 +543,75 @@ pub unsafe fn walk_instances(visitor: &mut impl HeapVisitor) {
 			continue;
 		}
 		let t = Instant::now();
-		walk_atom_table(spec, visitor);
+		walk_instance_table(spec.kind, visitor);
 		debug_line!("scan {}: {}ms", spec.name, t.elapsed().as_millis());
 	}
 }
 
-unsafe fn walk_datum_table(visitor: &mut impl HeapVisitor) {
-	let mut stats = TableStats::default();
-	if !globals::datum_available() {
-		visitor.table_done(HolderKind::Datum, &stats);
-		return;
+unsafe fn walk_instance_table(kind: HolderKind, visitor: &mut impl HeapVisitor) {
+	let stats = match instance_table_len(kind) {
+		Some(count) => walk_instance_range(kind, 0..count, visitor),
+		None => TableStats::default(),
+	};
+	visitor.table_done(kind, &stats);
+}
+
+/// How many slots the datum table or one of the four atom tables has, or
+/// `None` when it is unavailable on this build, not allocated yet, or `kind`
+/// is not one of those five.
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+pub unsafe fn instance_table_len(kind: HolderKind) -> Option<usize> {
+	if kind == HolderKind::Datum {
+		if !globals::datum_available() || (*globals::datum_table_ptr()).is_null() {
+			return None;
+		}
+		return Some(*globals::datum_table_count() as usize);
 	}
+	let spec = atom_scan(kind)?;
+	if !(spec.avail)() || (*(spec.table_ptr)()).is_null() {
+		return None;
+	}
+	Some(*(spec.count_ptr)() as usize)
+}
+
+/// Walk the instances of `kind` whose ids fall in `ids`, exactly as
+/// [`walk_instances`] walks them, but without calling `table_done`: same
+/// contract as [`walk_list_range`]. A `kind` outside the five instance tables
+/// walks nothing.
+///
+/// # Safety
+///
+/// See the module-level safety contract: symbols resolved, BYOND quiescent.
+/// `ids` must lie within `0..instance_table_len(kind)`, which must have
+/// returned `Some`.
+pub unsafe fn walk_instance_range(
+	kind: HolderKind,
+	ids: Range<usize>,
+	visitor: &mut impl HeapVisitor,
+) -> TableStats {
+	if kind == HolderKind::Datum {
+		return walk_datum_range(ids, visitor);
+	}
+	match atom_scan(kind) {
+		Some(spec) => walk_atom_range(spec, ids, visitor),
+		None => TableStats::default(),
+	}
+}
+
+fn atom_scan(kind: HolderKind) -> Option<&'static AtomScanSpec> {
+	ATOM_SCANS.iter().find(|spec| spec.kind == kind)
+}
+
+unsafe fn walk_datum_range(ids: Range<usize>, visitor: &mut impl HeapVisitor) -> TableStats {
+	let mut stats = TableStats {
+		table_count: ids.len(),
+		..TableStats::default()
+	};
 	let table = *globals::datum_table_ptr();
-	if table.is_null() {
-		visitor.table_done(HolderKind::Datum, &stats);
-		return;
-	}
-	let count = *globals::datum_table_count() as usize;
-	stats.table_count = count;
-	for id in 0..count {
+	for id in ids {
 		let datum = *table.add(id);
 		if datum.is_null() {
 			continue;
@@ -591,19 +641,20 @@ unsafe fn walk_datum_table(visitor: &mut impl HeapVisitor) {
 			stats.var_entries += scanned;
 		}
 	}
-	visitor.table_done(HolderKind::Datum, &stats);
+	stats
 }
 
-unsafe fn walk_atom_table(spec: &AtomScanSpec, visitor: &mut impl HeapVisitor) {
-	let mut stats = TableStats::default();
+unsafe fn walk_atom_range(
+	spec: &AtomScanSpec,
+	ids: Range<usize>,
+	visitor: &mut impl HeapVisitor,
+) -> TableStats {
+	let mut stats = TableStats {
+		table_count: ids.len(),
+		..TableStats::default()
+	};
 	let table = *(spec.table_ptr)();
-	if table.is_null() {
-		visitor.table_done(spec.kind, &stats);
-		return;
-	}
-	let count = *(spec.count_ptr)() as usize;
-	stats.table_count = count;
-	for id in 0..count {
+	for id in ids {
 		let obj = *table.add(id);
 		if obj.is_null() {
 			continue;
@@ -632,7 +683,7 @@ unsafe fn walk_atom_table(spec: &AtomScanSpec, visitor: &mut impl HeapVisitor) {
 			walk_vis_vector(obj, locs, VisField::Locs, &holder, visitor);
 		}
 	}
-	visitor.table_done(spec.kind, &stats);
+	stats
 }
 
 /// Walk the flat global value array.
@@ -1069,7 +1120,7 @@ unsafe fn walk_client_container(container: *const u8, mut each: impl FnMut(Value
 }
 
 /// One entry in the atom-table scan table below - the four tables
-/// (obj/mob/area/image) share `walk_atom_table`'s shape and only differ in
+/// (obj/mob/area/image) share `walk_atom_range`'s shape and only differ in
 /// which globals and offsets feed it.
 struct AtomScanSpec {
 	name: &'static str,
@@ -1088,7 +1139,7 @@ struct AtomScanSpec {
 	vis_offsets: Option<(usize, usize)>,
 }
 
-const ATOM_SCANS: [AtomScanSpec; 4] = [
+static ATOM_SCANS: [AtomScanSpec; 4] = [
 	AtomScanSpec {
 		name: "atom_a",
 		table_ptr: globals::atom_a_table_ptr,
@@ -1146,7 +1197,7 @@ mod strings;
 mod turfs;
 pub use frames::{walk_client_waits, walk_suspended_procs};
 pub use strings::{StringTableStats, string_table_stats};
-pub use turfs::walk_turfs;
+pub use turfs::{TurfBudget, turf_bucket_count, walk_turf_range, walk_turfs};
 
 #[cfg(test)]
 mod walk_over_fake_heap;
