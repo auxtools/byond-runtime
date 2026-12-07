@@ -70,6 +70,11 @@ pub fn procdefs_available() -> bool {
 pub fn turf_available() -> bool {
 	symbols::available(ScanUnit::Turf)
 }
+/// The cell-tracking buckets, sized by the turf unit's mask, so both units have
+/// to have resolved.
+pub fn turf_vis_available() -> bool {
+	symbols::available(ScanUnit::Turf) && symbols::available(ScanUnit::TurfVis)
+}
 pub fn alist_available() -> bool {
 	symbols::available(ScanUnit::Alist)
 }
@@ -262,6 +267,9 @@ pub fn turf_var_table() -> *const *const *const crate::raw_types::TurfVarNode {
 pub fn cell_hash_bucket_mask() -> *const u32 {
 	symbols::get().cell_hash_bucket_mask as _
 }
+pub fn cell_image_tracking_buckets() -> *const *const *const crate::raw_types::CellTrackingNode {
+	symbols::get().cell_image_tracking_buckets as _
+}
 
 // ── Alist table ───────────────────────────────────────────────────────────
 // `/alist` is a second container type with its own id space. The table is a
@@ -319,6 +327,11 @@ pub const TURF_NODE_VARBLOCK_OFFSET: usize = 8;
 
 /// Byte offset of the assoc BST root inside an alist record.
 pub const ALIST_ENTRY_ROOT_OFFSET: usize = 0;
+
+/// Byte offset of the reference count inside an alist record. `create_alist`
+/// writes 1 here and the tag-0x55 arms of `inc_ref_count` / `dec_ref_count`
+/// move it; read on 516.1659, 1669, 1679, 1687 and 1689, both platforms.
+pub const ALIST_ENTRY_REF_COUNT_OFFSET: usize = 4;
 
 // ── Suspended proc buffer ─────────────────────────────────────────────────
 // Win 1669: verified from erasure_scan_proc_contexts (0x1565C0) decompile.

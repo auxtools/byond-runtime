@@ -1,79 +1,95 @@
-//! The list pass, split into id ranges for [`super::split`]'s threads.
+//! The container pass - the list table, then the alist table - split into id
+//! ranges for [`super::split`]'s threads.
 //!
-//! Each range gets its own `VictimVisitor`, and the results are joined in range
-//! order, which reproduces the serial walk's report exactly: during the list
+//! Each range gets its own `VictimVisitor`, and the results are joined in
+//! queue order, which reproduces the serial walk's report exactly: during this
 //! pass the visitor only writes `list_findings`, `list_edges` and `leaking`,
-//! and every row for one list comes from the range holding that list.
+//! and every row for one container comes from the range holding it.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+	ops::Range,
+	sync::atomic::{AtomicUsize, Ordering},
+};
 
 use byond_heap::walk::{self, HeapVisitor, HolderKind, TableStats};
 
 use super::{
 	VictimVisitor,
-	split::{RANGES_PER_THREAD, add_stats},
+	split::{add_stats, ranges},
 };
 
-/// One walked range: its index, its stats, and the visitor that saw it.
-pub(super) type ListPart = (usize, TableStats, VictimVisitor);
+#[derive(Debug)]
+pub(super) enum ContainerJob {
+	Lists(Range<usize>),
+	Alists(Range<usize>),
+}
 
-/// The list table cut into ranges, for any number of threads to take from.
-pub(super) struct ListRanges {
-	count: usize,
-	range_len: usize,
-	ranges: usize,
+/// One walked job: its index in the queue, its stats, and the visitor that saw
+/// it.
+pub(super) type ContainerPart = (usize, TableStats, VictimVisitor);
+
+/// Both container tables cut into ranges, lists first, for any number of
+/// threads to take from.
+pub(super) struct ContainerJobs {
+	pub(super) jobs: Vec<ContainerJob>,
 	next: AtomicUsize,
 }
 
-impl ListRanges {
+impl ContainerJobs {
 	/// # Safety
 	///
 	/// Same as [`super::run`]: symbols resolved, and BYOND stopped.
 	pub(super) unsafe fn new(threads: usize) -> Self {
-		// No table walks as an empty one: the merge still reports it, with
-		// zeroed stats, the way `walk::walk_lists` does.
-		let count = walk::list_table_len().unwrap_or(0);
-		let range_len = count.div_ceil(threads * RANGES_PER_THREAD).max(1);
+		// A table with no jobs still gets reported by the merge, with zeroed
+		// stats, the way the serial walks do for an unavailable one.
+		let lists = walk::list_table_len().unwrap_or(0);
+		let alists = walk::alist_table_len().unwrap_or(0);
+		let jobs = ranges(lists, threads, usize::MAX)
+			.map(ContainerJob::Lists)
+			.chain(ranges(alists, threads, usize::MAX).map(ContainerJob::Alists))
+			.collect();
 		Self {
-			count,
-			range_len,
-			ranges: count.div_ceil(range_len),
+			jobs,
 			next: AtomicUsize::new(0),
 		}
 	}
 
-	pub(super) fn ranges(&self) -> usize {
-		self.ranges
-	}
-
-	/// Walk ranges until none are left, and return the ones this thread took.
+	/// Walk jobs until none are left, and return the ones this thread took.
 	///
 	/// # Safety
 	///
 	/// Same as [`super::run`], and BYOND stays stopped until every thread
 	/// calling this has been joined.
-	pub(super) unsafe fn drain(&self, tag: u32, data: u32) -> Vec<ListPart> {
+	pub(super) unsafe fn drain(&self, tag: u32, data: u32) -> Vec<ContainerPart> {
 		let mut done = Vec::new();
 		loop {
 			let index = self.next.fetch_add(1, Ordering::Relaxed);
-			if index >= self.ranges {
+			let Some(job) = self.jobs.get(index) else {
 				return done;
-			}
-			let start = index * self.range_len;
+			};
 			let mut part = VictimVisitor::new(tag, data);
-			// SAFETY: the range lies inside `0..count`, which `list_table_len`
-			// returned.
+			// SAFETY: each range lies inside the table length the walk
+			// reported when the queue was built.
 			let stats = unsafe {
-				walk::walk_list_range(start..(start + self.range_len).min(self.count), &mut part)
+				match job {
+					ContainerJob::Lists(ids) => walk::walk_list_range(ids.clone(), &mut part),
+					ContainerJob::Alists(ids) => walk::walk_alist_range(ids.clone(), &mut part),
+				}
 			};
 			done.push((index, stats, part));
 		}
 	}
 }
 
-/// Join the walked ranges into `visitor` in range order, whatever order they
-/// finished in, then report the table once.
-pub(super) fn merge_list_parts(visitor: &mut VictimVisitor, mut parts: Vec<ListPart>) {
+/// Join the walked jobs into `visitor` in queue order, whatever order they
+/// finished in, then report each table once: the list table after its last
+/// range, so its key rows fold before any alist row arrives, then the alist
+/// table.
+pub(super) fn merge_container_parts(
+	visitor: &mut VictimVisitor,
+	jobs: &[ContainerJob],
+	mut parts: Vec<ContainerPart>,
+) {
 	parts.sort_unstable_by_key(|(index, ..)| *index);
 	// The edge buffer is about 12 MB on MetaStation; growing it by doubling
 	// would copy most of that again.
@@ -86,9 +102,20 @@ pub(super) fn merge_list_parts(visitor: &mut VictimVisitor, mut parts: Vec<ListP
 			.map(|(_, _, p)| p.report.list_findings.len())
 			.sum(),
 	);
-	let mut stats = TableStats::default();
-	for (_, part_stats, part) in parts {
-		add_stats(&mut stats, &part_stats);
+	let mut list_stats = TableStats::default();
+	let mut alist_stats = TableStats::default();
+	let mut lists_done = false;
+	for (index, part_stats, part) in parts {
+		match jobs[index] {
+			ContainerJob::Lists(_) => add_stats(&mut list_stats, &part_stats),
+			ContainerJob::Alists(_) => {
+				if !lists_done {
+					visitor.table_done(HolderKind::List, &list_stats);
+					lists_done = true;
+				}
+				add_stats(&mut alist_stats, &part_stats);
+			}
+		}
 		visitor
 			.report
 			.list_findings
@@ -96,5 +123,8 @@ pub(super) fn merge_list_parts(visitor: &mut VictimVisitor, mut parts: Vec<ListP
 		visitor.list_edges.extend(part.list_edges);
 		visitor.leaking.extend(part.leaking);
 	}
-	visitor.table_done(HolderKind::List, &stats);
+	if !lists_done {
+		visitor.table_done(HolderKind::List, &list_stats);
+	}
+	visitor.table_done(HolderKind::Alist, &alist_stats);
 }

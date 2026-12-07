@@ -180,6 +180,10 @@ pub enum ScanUnit {
 	ClientScreen,
 	/// Everything in each client's `client.images`.
 	ClientImages,
+	/// The cell-tracking bucket array, for turf `vis_contents` and `vis_locs`.
+	/// Same opt-in as [`ScanUnit::Turf`], and the walk needs that unit too: the
+	/// bucket count comes from its mask.
+	TurfVis,
 }
 
 impl ScanUnit {
@@ -204,13 +208,14 @@ impl ScanUnit {
 			ScanUnit::ClientWait => "client_waits",
 			ScanUnit::ClientScreen => "client_screen",
 			ScanUnit::ClientImages => "client_images",
+			ScanUnit::TurfVis => "turf_vis",
 		}
 	}
 }
 
 /// Every scan unit, in coverage-report order. Length must match
 /// `Symbols::coverage`.
-pub const ALL_UNITS: [ScanUnit; 18] = [
+pub const ALL_UNITS: [ScanUnit; 19] = [
 	ScanUnit::EraseRef,
 	ScanUnit::Datum,
 	ScanUnit::AtomA,
@@ -229,6 +234,7 @@ pub const ALL_UNITS: [ScanUnit; 18] = [
 	ScanUnit::ClientWait,
 	ScanUnit::ClientScreen,
 	ScanUnit::ClientImages,
+	ScanUnit::TurfVis,
 ];
 
 /// Every absolute address the scanner and resolver read through globals.rs.
@@ -237,7 +243,7 @@ pub struct Symbols {
 	/// Running build number - reported in the coverage JSON.
 	pub build: u32,
 	/// Per-unit resolution status, indexed by `ScanUnit as usize`.
-	pub coverage: [Coverage; 18],
+	pub coverage: [Coverage; 19],
 	pub erase_ref: usize,
 	pub datum_table_ptr: usize,
 	pub datum_table_count: usize,
@@ -282,6 +288,10 @@ pub struct Symbols {
 	/// construction (`mov [mask],eax; inc eax; mov [count],eax; shl eax,2;
 	/// malloc`). See `byond_scan`'s census catalog comment.
 	pub cell_hash_bucket_mask: usize,
+	/// Bucket array of cell-tracking nodes, the other table
+	/// `cell_hash_bucket_mask` sizes. Zero unless the caller asked for
+	/// [`ExtraCatalog::Census`].
+	pub cell_image_tracking_buckets: usize,
 	pub alist_table_ptr: usize,
 	pub alist_table_count: usize,
 	/// Contiguous array of wait entries, `CLIENT_WAIT_ENTRY_SIZE` apart. The
@@ -503,6 +513,11 @@ const _: () = {
 		 still looks it up by that name",
 	);
 	assert!(
+		byond_scan::defines(CENSUS_CATALOG, "cell_image_tracking_buckets"),
+		"byond_scan's census catalog no longer defines `cell_image_tracking_buckets`, but \
+		 byond_heap still looks it up by that name",
+	);
+	assert!(
 		byond_scan::defines(CENSUS_CATALOG, "alist_table_ptr"),
 		"byond_scan's census catalog no longer defines `alist_table_ptr`, but byond_heap still \
 		 looks it up by that name",
@@ -523,7 +538,7 @@ const _: () = {
 		 still looks it up by that name",
 	);
 	assert!(
-		CENSUS_CATALOG.len() == 8,
+		CENSUS_CATALOG.len() == 9,
 		"a recipe was added to CENSUS_CATALOG without wiring it into a ScanUnit here",
 	);
 	assert!(
@@ -607,6 +622,7 @@ fn unit_recipe_keys(unit: ScanUnit) -> &'static [&'static str] {
 		ScanUnit::ClientWait => &["client_wait_table", "client_wait_table_count"],
 		ScanUnit::ClientScreen => &["client_screen_offset"],
 		ScanUnit::ClientImages => &["client_images_offset"],
+		ScanUnit::TurfVis => &["cell_image_tracking_buckets"],
 	}
 }
 
@@ -667,6 +683,7 @@ fn validate_forward_unit(
 		ScanUnit::GlobalVars => validate_global_vars(module, scanned, extraction_sites),
 		ScanUnit::List => validate_derived_table(module, scanned, "list_table_ptr"),
 		ScanUnit::Turf => validate_turf(module, scanned, extraction_sites),
+		ScanUnit::TurfVis => validate_turf_vis(module, scanned, extraction_sites),
 		ScanUnit::Alist => validate_alist(module, scanned, extraction_sites),
 		ScanUnit::ClientWait => validate_client_wait(module, scanned, extraction_sites),
 		ScanUnit::ClientScreen | ScanUnit::ClientImages => validate_client_lists(scanned),
@@ -813,6 +830,34 @@ fn validate_turf(
 		if !has_independent_absolute_reference(module, value, site) {
 			return Err(format!("{name} has no witness outside the node allocator"));
 		}
+	}
+	Ok(())
+}
+
+/// The cell-tracking bucket array. It is a third global off an anchor that
+/// reads four, so the checks are that it is writable data, that it is neither
+/// of the turf globals (a wrong operand index would hand one of them back), and
+/// that something outside its own anchor reads it.
+fn validate_turf_vis(
+	module: &Module,
+	scanned: &HashMap<&'static str, usize>,
+	extraction_sites: &HashMap<&'static str, usize>,
+) -> Result<(), String> {
+	let buckets = required(scanned, "cell_image_tracking_buckets")?;
+	if !is_aligned_writable(module, buckets) {
+		return Err("cell-tracking bucket array is outside writable module data".into());
+	}
+	if [
+		scanned.get("turf_var_table"),
+		scanned.get("cell_hash_bucket_mask"),
+	]
+	.contains(&Some(&buckets))
+	{
+		return Err("cell-tracking buckets resolved to a turf global's address".into());
+	}
+	let site = required(extraction_sites, "cell_image_tracking_buckets")?;
+	if !has_independent_absolute_reference(module, buckets, site) {
+		return Err("cell-tracking buckets have no witness outside map_changes_mark_cell".into());
 	}
 	Ok(())
 }
@@ -1057,7 +1102,7 @@ pub fn init_with(extra: ExtraCatalog) -> Result<(), String> {
 		build,
 		scanned,
 		forward,
-		coverage: [Coverage::Unavailable; 18],
+		coverage: [Coverage::Unavailable; 19],
 	};
 	let datum = r.base(ScanUnit::Datum, Some("datum_table_ptr"), FB.datum_ptr);
 	let atom_a = r.base(ScanUnit::AtomA, Some("atom_a_table_ptr"), FB.atom_a_ptr);
@@ -1143,6 +1188,8 @@ pub fn init_with(extra: ExtraCatalog) -> Result<(), String> {
 	// letting the second call mask the first.
 	let turf_table = r.scanned_only(ScanUnit::Turf, "turf_var_table");
 	let cell_hash_bucket_mask = r.scanned_only_extend(ScanUnit::Turf, "cell_hash_bucket_mask");
+	let cell_image_tracking_buckets =
+		r.scanned_only(ScanUnit::TurfVis, "cell_image_tracking_buckets");
 	let alist_table = r.scanned_only(ScanUnit::Alist, "alist_table_ptr");
 	let alist_count = r.scanned_only_extend(ScanUnit::Alist, "alist_table_count");
 	let client_wait_table = r.scanned_only(ScanUnit::ClientWait, "client_wait_table");
@@ -1189,6 +1236,7 @@ pub fn init_with(extra: ExtraCatalog) -> Result<(), String> {
 		procdefs_len: delta(procdefs, 1),
 		turf_var_table: turf_table,
 		cell_hash_bucket_mask,
+		cell_image_tracking_buckets,
 		alist_table_ptr: alist_table,
 		alist_table_count: alist_count,
 		client_wait_table,
@@ -1277,7 +1325,7 @@ struct Resolver {
 	build: u32,
 	scanned: HashMap<&'static str, usize>,
 	forward: HashSet<&'static str>,
-	coverage: [Coverage; 18],
+	coverage: [Coverage; 19],
 }
 
 impl Resolver {
@@ -1509,7 +1557,7 @@ mod coverage_tests {
 	// stay 0 (Default), which is fine: availability reads coverage, not
 	// addresses.
 	fn syms_with(build: u32, overrides: &[(ScanUnit, Coverage)]) -> Symbols {
-		let mut coverage = [Coverage::Scanned; 18];
+		let mut coverage = [Coverage::Scanned; 19];
 		for (unit, cov) in overrides {
 			coverage[*unit as usize] = *cov;
 		}
@@ -1522,13 +1570,13 @@ mod coverage_tests {
 
 	#[test]
 	fn scan_unit_indices_are_unique_and_dense() {
-		// Discriminant-as-index into the coverage array must stay 0..18, no
+		// Discriminant-as-index into the coverage array must stay 0..19, no
 		// gaps, no collisions - a reordered enum without matching array len
 		// would corrupt availability lookups.
-		let mut seen = [false; 18];
+		let mut seen = [false; 19];
 		for unit in ALL_UNITS {
 			let idx = unit as usize;
-			assert!(idx < 18, "index out of bounds");
+			assert!(idx < 19, "index out of bounds");
 			assert!(!seen[idx], "duplicate index {idx}");
 			seen[idx] = true;
 		}

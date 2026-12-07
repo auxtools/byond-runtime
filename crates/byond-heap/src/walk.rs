@@ -170,10 +170,14 @@ impl VisField {
 /// datums, there's no VarBlock entry for these four slots) - these sentinels
 /// repurpose the id space above any real string-table index (bounded by
 /// strings_len(), nowhere close to u32::MAX) to label which slot matched.
+///
+/// The catalog names the offsets of the middle three by where they were found
+/// (`client_slot_a_offset`, `client_slot_b_offset`,
+/// `client_world_slot_offset`); these name the DM var each one is.
 pub const CLIENT_SLOT_MOB: u32 = u32::MAX - 1;
-pub const CLIENT_SLOT_A: u32 = u32::MAX - 2;
-pub const CLIENT_SLOT_B: u32 = u32::MAX - 3;
-pub const CLIENT_SLOT_WORLD: u32 = u32::MAX - 4;
+pub const CLIENT_SLOT_EYE: u32 = u32::MAX - 2;
+pub const CLIENT_SLOT_VIRTUAL_EYE: u32 = u32::MAX - 3;
+pub const CLIENT_SLOT_STATOBJ: u32 = u32::MAX - 4;
 /// An item of `client.screen`, and an item of `client.images`. Same trick, but
 /// one visit per item rather than one fixed slot.
 pub const CLIENT_SLOT_SCREEN: u32 = u32::MAX - 8;
@@ -186,15 +190,6 @@ pub const CLIENT_SLOT_IMAGES: u32 = u32::MAX - 9;
 /// `strings_len()` and nowhere near the top of the range.
 pub const VIS_CONTENTS_SLOT: u32 = u32::MAX - 5;
 pub const VIS_LOCS_SLOT: u32 = u32::MAX - 6;
-
-/// Stands in for the var name of a value found as an `/alist` **key**. An alist
-/// entry has a key where a datum would have a var name, and the key half needs
-/// telling apart from the value half once both are reported.
-///
-/// Lives here rather than in the one consumer that sets it, so the whole
-/// sentinel space stays in one file and a seventh entry cannot silently
-/// collide with the sixth.
-pub const ALIST_KEY_SLOT: u32 = u32::MAX - 7;
 
 impl VisField {
 	/// The `*_SLOT` sentinel that stands in for this field's var name.
@@ -231,6 +226,18 @@ pub struct ListRef {
 	/// and the walk's own guard does not bound it - a single corrupt slot would
 	/// otherwise book tens of gigabytes and read as a real leak.
 	pub capacity_sane: bool,
+}
+
+/// The alist whose entries are currently being walked. The `/alist` twin of
+/// [`ListRef`], minus the capacity fields: an alist has no vector part.
+#[derive(Debug, Clone, Copy)]
+pub struct AlistRef {
+	pub id: u32,
+	/// Entries in the tree, counted by walking it, with the same caps as the
+	/// walk itself. A tree that hits a cap reads short, which only makes a
+	/// finding's `length` low, never a walk wrong.
+	pub length: u32,
+	pub ref_count: u32,
 }
 
 /// Why a list's contents were or were not read.
@@ -310,11 +317,13 @@ pub enum Site<'a> {
 	/// The owning value of an assoc BST node. The key is non-owning and already
 	/// appears in the vector part, so it is reported here only as context.
 	ListAssocValue { list: &'a ListRef, key: Value },
-	/// The owning value of an *alist* BST node. Alists are their own id space -
-	/// `alist_id` indexes the alist table, never `list_table_ptr` - so this
-	/// cannot be folded into `ListAssocValue` without the two id spaces
-	/// colliding in any map a consumer keys on it.
-	AlistValue { alist_id: u32, key: Value },
+	/// The owning value of an *alist* BST node, with its owning key. Alists are
+	/// their own id space - `alist.id` indexes the alist table, never
+	/// `list_table_ptr` - so this cannot be folded into `ListAssocValue`
+	/// without the two id spaces colliding in any map a consumer keys on it.
+	/// Unlike a `/list`, the key has no other home, so it is an owning
+	/// reference too.
+	AlistValue { alist: &'a AlistRef, key: Value },
 	/// A slot in a parked proc frame.
 	ProcSlot {
 		proc: &'a ProcRef,
@@ -741,7 +750,7 @@ unsafe fn walk_globals_inner(visitor: &mut impl HeapVisitor) {
 #[derive(Clone, Copy)]
 pub(crate) enum AssocOwner<'a> {
 	List(&'a ListRef),
-	Alist(u32),
+	Alist(&'a AlistRef),
 }
 
 /// Walk an assoc BST, visiting the owning value at `+8` of each node.
@@ -776,8 +785,8 @@ pub(crate) unsafe fn walk_assoc_tree(
 				list,
 				key: node.key,
 			},
-			AssocOwner::Alist(alist_id) => Site::AlistValue {
-				alist_id,
+			AssocOwner::Alist(alist) => Site::AlistValue {
+				alist,
 				key: node.key,
 			},
 		};
@@ -929,8 +938,9 @@ pub unsafe fn walk_list_range(ids: Range<usize>, visitor: &mut impl HeapVisitor)
 /// shape a list's is, so this is a table loop feeding the existing walker. A
 /// free slot is a NULL pointer.
 ///
-/// Unlike lists there is no vector part, so the keys have no other home - but
-/// they are still non-owning, and only the value at `+8` is reported.
+/// Unlike lists there is no vector part, so the keys have no other home: an
+/// alist key is an owning reference, and the visit hands over both halves of
+/// each node.
 ///
 /// # Safety
 ///
@@ -1006,13 +1016,35 @@ pub unsafe fn walk_alist_range(ids: Range<usize>, visitor: &mut impl HeapVisitor
 		if root.is_null() {
 			continue;
 		}
+		let mut alist = AlistRef {
+			id: id as u32,
+			length: 0,
+			ref_count: *(record.add(globals::ALIST_ENTRY_REF_COUNT_OFFSET) as *const u32),
+		};
 		// Fresh budget per alist, exactly as the list walk does: the cap is
 		// per-tree, so one pathological tree must not silence the rest.
+		let mut counted = 0u32;
+		walk_assoc_tree(
+			root,
+			AssocOwner::Alist(&alist),
+			0,
+			&mut counted,
+			&mut EntryCounter,
+		);
+		alist.length = counted;
 		let mut visited = 0u32;
-		walk_assoc_tree(root, AssocOwner::Alist(id as u32), 0, &mut visited, visitor);
+		walk_assoc_tree(root, AssocOwner::Alist(&alist), 0, &mut visited, visitor);
 		stats.var_entries += visited as usize;
 	}
 	stats
+}
+
+/// Counts a tree's entries for [`AlistRef::length`] by running the real walk
+/// with a visitor that ignores the values, so the count obeys the same caps.
+struct EntryCounter;
+
+impl HeapVisitor for EntryCounter {
+	fn visit_value(&mut self, _site: Site<'_>, _value: Value) {}
 }
 
 /// Walk the client table: four fixed Value slots per client, then its VarBlock.
@@ -1043,9 +1075,9 @@ unsafe fn walk_clients_inner(visitor: &mut impl HeapVisitor) {
 	stats.table_count = count;
 	let fixed_slots = [
 		(globals::client_mob_offset(), CLIENT_SLOT_MOB),
-		(globals::client_slot_a_offset(), CLIENT_SLOT_A),
-		(globals::client_slot_b_offset(), CLIENT_SLOT_B),
-		(globals::client_world_slot_offset(), CLIENT_SLOT_WORLD),
+		(globals::client_slot_a_offset(), CLIENT_SLOT_EYE),
+		(globals::client_slot_b_offset(), CLIENT_SLOT_VIRTUAL_EYE),
+		(globals::client_world_slot_offset(), CLIENT_SLOT_STATOBJ),
 	];
 	let varblock_offset = globals::client_varblock_offset();
 	for id in 0..count {
@@ -1216,9 +1248,11 @@ static ATOM_SCANS: [AtomScanSpec; 4] = [
 
 mod frames;
 mod strings;
+mod turf_vis;
 mod turfs;
 pub use frames::{walk_client_waits, walk_suspended_procs};
 pub use strings::{StringTableStats, string_table_stats};
+pub use turf_vis::{turf_vis_bucket_count, walk_turf_vis, walk_turf_vis_range};
 pub use turfs::{TurfBudget, turf_bucket_count, walk_turf_range, walk_turfs};
 
 #[cfg(test)]

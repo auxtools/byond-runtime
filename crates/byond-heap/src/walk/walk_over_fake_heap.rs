@@ -11,14 +11,15 @@ use crate::{
 	raw_types::{RawList, Value},
 	test_heap::{
 		self, CALLEE_LINE, CALLEE_PROC_ID, DECOY_PROC_ID, GLOBAL_CLIENTS, GLOBAL_MEOW,
-		PROC_FILENAME, PROC_ID, TYPE_AREA, TYPE_MACHINE, TYPE_OBJ, TYPE_REAGENTS, VAR_HELD_REF,
-		VAR_NAME, VAR_REAGENT_LIST, VICTIM, VIS_LIST, WAITING_PROC_ID, num,
+		PROC_FILENAME, PROC_ID, TYPE_AREA, TYPE_MACHINE, TYPE_OBJ, TYPE_REAGENTS, VAR_ALIST,
+		VAR_HELD_REF, VAR_NAME, VAR_REAGENT_LIST, VICTIM, VIS_LIST, WAITING_PROC_ID, num,
 	},
 	walk::{
 		HeapVisitor, Holder, HolderKind, ListRef, ListWalkStatus, ProcField, Site, TableStats,
 		TurfBudget, VisField, alist_table_len, instance_table_len, turf_bucket_count,
-		walk_alist_range, walk_alists, walk_client_waits, walk_globals, walk_instance_range,
-		walk_instances, walk_lists, walk_suspended_procs, walk_turf_range, walk_turfs,
+		turf_vis_bucket_count, walk_alist_range, walk_alists, walk_client_waits, walk_globals,
+		walk_instance_range, walk_instances, walk_lists, walk_suspended_procs, walk_turf_range,
+		walk_turf_vis, walk_turf_vis_range, walk_turfs,
 	},
 };
 
@@ -49,6 +50,8 @@ enum Seen {
 	},
 	AlistAssoc {
 		alist_id: u32,
+		length: u32,
+		ref_count: u32,
 		key: (u32, u32),
 		value: (u32, u32),
 	},
@@ -117,8 +120,10 @@ impl HeapVisitor for Recorder {
 				key: (key.tag, key.data),
 				value: v,
 			},
-			Site::AlistValue { alist_id, key } => Seen::AlistAssoc {
-				alist_id,
+			Site::AlistValue { alist, key } => Seen::AlistAssoc {
+				alist_id: alist.id,
+				length: alist.length,
+				ref_count: alist.ref_count,
 				key: (key.tag, key.data),
 				value: v,
 			},
@@ -329,22 +334,38 @@ fn alist_walk_visits_bst_values_in_the_same_order_as_lists() {
 	assert_eq!(r.seen, vec![
 		Seen::AlistAssoc {
 			alist_id: 0,
+			length: 3,
+			ref_count: 1,
 			key: (6, 912),
 			value: (VICTIM.tag, VICTIM.data),
 		},
 		Seen::AlistAssoc {
 			alist_id: 0,
+			length: 3,
+			ref_count: 1,
 			key: (6, 911),
 			value: (0x2A, 2),
 		},
 		Seen::AlistAssoc {
 			alist_id: 0,
+			length: 3,
+			ref_count: 1,
 			key: (6, 910),
 			value: (0x2A, 1),
 		},
 		// alist 1 is a free slot (null record) and is skipped entirely.
+		// alist 2: the right-hand node first, then the root.
 		Seen::AlistAssoc {
 			alist_id: 2,
+			length: 2,
+			ref_count: 1,
+			key: (6, 914),
+			value: (0x55, 0),
+		},
+		Seen::AlistAssoc {
+			alist_id: 2,
+			length: 2,
+			ref_count: 1,
 			key: (6, 913),
 			value: (15, 0),
 		},
@@ -357,7 +378,64 @@ fn alist_table_stats_count_slots_and_live_records() {
 	let stats = record_alists().table(HolderKind::Alist);
 	assert_eq!(stats.table_count, shape.alist_slots);
 	assert_eq!(stats.live_objects, shape.live_alists);
-	assert_eq!(stats.var_entries, 4);
+	assert_eq!(stats.var_entries, 5);
+}
+
+fn record_turf_vis() -> Recorder {
+	test_heap::heap();
+	let mut r = Recorder::default();
+	unsafe { walk_turf_vis(&mut r) };
+	r
+}
+
+#[test]
+fn turf_vis_walk_reads_both_vectors_of_every_chained_node() {
+	// Bucket 1 collides (cell 25 with no vectors, then cell 21), bucket 2's
+	// head is garbage and contributes nothing. Cell 21's `vis_contents` holds
+	// the victim, which no other storage class in the fixture can reach.
+	let r = record_turf_vis();
+	assert_eq!(r.seen, vec![
+		Seen::VisVector {
+			kind: HolderKind::Turf,
+			id: 21,
+			which: VisField::Contents,
+			index: 0,
+			value: (VICTIM.tag, VICTIM.data),
+		},
+		Seen::VisVector {
+			kind: HolderKind::Turf,
+			id: 21,
+			which: VisField::Locs,
+			index: 0,
+			value: (0x2A, 9),
+		},
+	]);
+	assert_eq!(
+		r.storage_nodes, 0,
+		"a tracking node is not a turf var node, and the census must not charge it"
+	);
+}
+
+#[test]
+fn one_bucket_turf_vis_ranges_see_what_the_whole_table_walk_sees() {
+	let whole = record_turf_vis();
+	let mut ranges = Recorder::default();
+	let budget = TurfBudget::new();
+	for bucket in 0..unsafe { turf_vis_bucket_count() }.expect("fake heap has a tracking table") {
+		unsafe { walk_turf_vis_range(bucket..bucket + 1, &budget, &mut ranges) };
+	}
+	assert_eq!(ranges.seen, whole.seen);
+	assert!(!budget.cut());
+}
+
+#[test]
+fn turf_vis_walk_counts_buckets_from_the_shared_mask() {
+	let shape = test_heap::heap();
+	assert_eq!(
+		unsafe { turf_vis_bucket_count() },
+		Some(shape.turf_buckets),
+		"both per-cell tables are sized by one mask"
+	);
 }
 
 #[test]
@@ -480,6 +558,13 @@ fn datum_walk_skips_null_slots_and_objects_mid_deletion() {
 			var_name_id: VAR_NAME,
 			value: (15, 0),
 		},
+		&Seen::Var {
+			kind: HolderKind::Datum,
+			id: 3,
+			type_id: TYPE_MACHINE,
+			var_name_id: VAR_ALIST,
+			value: (0x55, 2),
+		},
 	]);
 
 	let stats = r.table(HolderKind::Datum);
@@ -488,7 +573,7 @@ fn datum_walk_skips_null_slots_and_objects_mid_deletion() {
 	assert_eq!(stats.live_objects, shape.live_datums);
 	assert_eq!(stats.skipped_deleting, 1);
 	assert_eq!(stats.varblocks, shape.walked_datums);
-	assert_eq!(stats.var_entries, 3);
+	assert_eq!(stats.var_entries, 4);
 }
 
 #[test]

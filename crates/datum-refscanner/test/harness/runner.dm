@@ -7,6 +7,7 @@
 	refscanner_run_direct_vars_tests()
 	refscanner_run_lists_tests()
 	refscanner_run_keys_tests()
+	refscanner_run_alists_tests()
 	refscanner_run_suspended_tests()
 	refscanner_run_suspended_list_owner_test()
 	refscanner_run_frame_slot_tests()

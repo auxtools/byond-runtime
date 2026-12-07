@@ -11,18 +11,18 @@ use serde::Serialize;
 use crate::{
 	hook::StoredResults,
 	scanner::{
-		ALIST_KEY_SLOT, CLIENT_SLOT_A, CLIENT_SLOT_B, CLIENT_SLOT_IMAGES, CLIENT_SLOT_MOB,
-		CLIENT_SLOT_SCREEN, CLIENT_SLOT_WORLD, HolderKind, ListOwnerSlot, ListSlot, ProcField,
-		VIS_CONTENTS_SLOT, VIS_LOCS_SLOT,
+		CLIENT_SLOT_EYE, CLIENT_SLOT_IMAGES, CLIENT_SLOT_MOB, CLIENT_SLOT_SCREEN,
+		CLIENT_SLOT_STATOBJ, CLIENT_SLOT_VIRTUAL_EYE, Container, HolderKind, ListOwnerSlot,
+		ListSlot, ProcField, VIS_CONTENTS_SLOT, VIS_LOCS_SLOT,
 	},
 };
 
 fn client_slot_label(var_name_id: u32) -> Option<&'static str> {
 	match var_name_id {
 		CLIENT_SLOT_MOB => Some("mob"),
-		CLIENT_SLOT_A => Some("slot_a"),
-		CLIENT_SLOT_B => Some("slot_b"),
-		CLIENT_SLOT_WORLD => Some("world"),
+		CLIENT_SLOT_EYE => Some("eye"),
+		CLIENT_SLOT_VIRTUAL_EYE => Some("virtual_eye"),
+		CLIENT_SLOT_STATOBJ => Some("statobj"),
 		CLIENT_SLOT_SCREEN => Some("screen"),
 		CLIENT_SLOT_IMAGES => Some("images"),
 		_ => None,
@@ -43,8 +43,7 @@ fn vis_field_label(var_name_id: u32) -> Option<&'static str> {
 /// Resolves a var name for a finding/list_owner into something readable.
 /// Client fixed-slot findings carry a sentinel var_name_id (see
 /// scanner::CLIENT_SLOT_*) instead of a real string-table id - special-cased
-/// here rather than falling through to the `?{id}` fallback. Alist findings
-/// carry no name at all, and get the empty string for the same reason.
+/// here rather than falling through to the `?{id}` fallback.
 pub(crate) fn resolve_finding_var_name(
 	resolve_string: &impl Fn(u32) -> Option<String>,
 	holder_kind: HolderKind,
@@ -58,13 +57,6 @@ pub(crate) fn resolve_finding_var_name(
 	}
 	if let Some(label) = vis_field_label(var_name_id) {
 		return label.to_string();
-	}
-	// An alist entry is keyed, not named, so there is nothing to put after the
-	// dot. Empty reads as false to DM's `if(var_name)`, so
-	// `_refscanner_fmt_holder` prints a bare `alist #7` rather than trailing
-	// the `?{id}` fallback.
-	if holder_kind == HolderKind::Alist && var_name_id == u32::MAX {
-		return String::new();
 	}
 	let fallback = if holder_kind == HolderKind::GlobalVar && var_name_id == u32::MAX {
 		format!("?global_slot_{holder_id}")
@@ -117,10 +109,17 @@ pub enum ResolvedRow {
 		/// 1.
 		folded_vector_rows: u32,
 	},
-	AlistKey {
+	/// An alist value (`alist_value`) or key (`alist_key`) holding the victim.
+	/// The alist twin of `ListAssocValue` and `ListKey`; an alist key has no
+	/// element slot, so there is nothing to fold.
+	AlistEntry {
 		holder_kind: &'static str,
 		alist_id: u32,
+		length: u32,
+		ref_count: u32,
 	},
+	/// The owner rows below name what they hold with one flattened key,
+	/// `list_id` or `alist_id` (see [`Container`]).
 	ListOwnerVar {
 		holder_kind: &'static str,
 		owner_kind: HolderKind,
@@ -128,15 +127,18 @@ pub enum ResolvedRow {
 		#[serde(skip_serializing_if = "Option::is_none")]
 		typepath: Option<String>,
 		var_name: String,
-		list_id: u32,
+		#[serde(flatten)]
+		held: Container,
 	},
 	ListOwnerVector {
 		holder_kind: &'static str,
 		owner_kind: &'static str,
 		holder_id: u32,
 		index: u32,
-		list_id: u32,
+		#[serde(flatten)]
+		held: Container,
 	},
+	/// An assoc value of a list or an alist; `owner_kind` says which.
 	ListOwnerAssoc {
 		holder_kind: &'static str,
 		owner_kind: &'static str,
@@ -146,7 +148,18 @@ pub enum ResolvedRow {
 		key: Option<String>,
 		key_tag: u32,
 		key_data: u32,
-		list_id: u32,
+		#[serde(flatten)]
+		held: Container,
+	},
+	/// An alist key. Only alists get this row: a list key is also an element,
+	/// and reports as `ListOwnerVector`.
+	ListOwnerAlistKey {
+		holder_kind: &'static str,
+		owner_kind: &'static str,
+		holder_id: u32,
+		slot: &'static str,
+		#[serde(flatten)]
+		held: Container,
 	},
 	SuspendedProc {
 		holder_kind: &'static str,
@@ -171,7 +184,8 @@ pub enum ResolvedRow {
 		field: ProcField,
 		#[serde(skip_serializing_if = "Option::is_none")]
 		index: Option<u32>,
-		list_id: u32,
+		#[serde(flatten)]
+		held: Container,
 	},
 }
 
@@ -192,15 +206,6 @@ pub fn resolve_all(
 	);
 
 	for f in &results.findings {
-		// Before the name resolution below: an alist key has no name to
-		// resolve, and needs telling apart from an alist *value* on the wire.
-		if f.holder_kind == HolderKind::Alist && f.var_name_id == ALIST_KEY_SLOT {
-			rows.push(ResolvedRow::AlistKey {
-				holder_kind: "alist_key",
-				alist_id: f.holder_id,
-			});
-			continue;
-		}
 		rows.push(ResolvedRow::Finding {
 			holder_kind: f.holder_kind,
 			holder_id: f.holder_id,
@@ -215,35 +220,52 @@ pub fn resolve_all(
 	}
 
 	for lf in &results.list_findings {
-		match lf.slot {
-			ListSlot::Vector(idx) => rows.push(ResolvedRow::ListVector {
+		let (length, ref_count) = (lf.length, lf.ref_count);
+		rows.push(match (lf.container, lf.slot) {
+			(Container::List(list_id), ListSlot::Vector(index)) => ResolvedRow::ListVector {
 				holder_kind: "list",
-				list_id: lf.list_id,
-				index: idx,
-				length: lf.length,
-				ref_count: lf.ref_count,
-			}),
-			ListSlot::Assoc => rows.push(ResolvedRow::ListAssocValue {
+				list_id,
+				index,
+				length,
+				ref_count,
+			},
+			(Container::List(list_id), ListSlot::Assoc) => ResolvedRow::ListAssocValue {
 				holder_kind: "list_assoc_value",
-				list_id: lf.list_id,
-				length: lf.length,
-				ref_count: lf.ref_count,
-			}),
-			ListSlot::Key(folded) => rows.push(ResolvedRow::ListKey {
+				list_id,
+				length,
+				ref_count,
+			},
+			(Container::List(list_id), ListSlot::Key(folded)) => ResolvedRow::ListKey {
 				holder_kind: "list_key",
-				list_id: lf.list_id,
-				length: lf.length,
-				ref_count: lf.ref_count,
+				list_id,
+				length,
+				ref_count,
 				// The key's own vector slot is always one of the folded rows,
 				// so report at least 1 - a 0 here would read as "the key is not
 				// an element", which is the opposite of how a `/list` stores
 				// it.
 				folded_vector_rows: folded.max(1),
-			}),
-		}
+			},
+			(Container::Alist(alist_id), ListSlot::Assoc) => ResolvedRow::AlistEntry {
+				holder_kind: "alist_value",
+				alist_id,
+				length,
+				ref_count,
+			},
+			(Container::Alist(alist_id), ListSlot::Key(_)) => ResolvedRow::AlistEntry {
+				holder_kind: "alist_key",
+				alist_id,
+				length,
+				ref_count,
+			},
+			(Container::Alist(_), ListSlot::Vector(_)) => {
+				unreachable!("an alist has no elements, so the walk never reports one")
+			}
+		});
 	}
 
 	for owner in &results.list_owners {
+		let held = owner.held;
 		match owner.slot {
 			ListOwnerSlot::Var => rows.push(ResolvedRow::ListOwnerVar {
 				holder_kind: "list_owner",
@@ -256,14 +278,14 @@ pub fn resolve_all(
 					owner.holder_id,
 					owner.var_name_id,
 				),
-				list_id: owner.list_id,
+				held,
 			}),
 			ListOwnerSlot::Vector(idx) => rows.push(ResolvedRow::ListOwnerVector {
 				holder_kind: "list_owner",
 				owner_kind: "list",
 				holder_id: owner.holder_id,
 				index: idx,
-				list_id: owner.list_id,
+				held,
 			}),
 			ListOwnerSlot::AssocValue { key_tag, key_data } => {
 				let key = (key_tag == 0x06)
@@ -271,15 +293,22 @@ pub fn resolve_all(
 					.flatten();
 				rows.push(ResolvedRow::ListOwnerAssoc {
 					holder_kind: "list_owner",
-					owner_kind: "list",
+					owner_kind: owner.holder_kind.as_str(),
 					holder_id: owner.holder_id,
 					slot: "assoc_value",
 					key,
 					key_tag,
 					key_data,
-					list_id: owner.list_id,
+					held,
 				});
 			}
+			ListOwnerSlot::AlistKey => rows.push(ResolvedRow::ListOwnerAlistKey {
+				holder_kind: "list_owner",
+				owner_kind: "alist",
+				holder_id: owner.holder_id,
+				slot: "key",
+				held,
+			}),
 		}
 	}
 
@@ -310,7 +339,7 @@ pub fn resolve_all(
 			line: owner.line,
 			field: owner.field,
 			index: owner.field.is_indexed().then_some(owner.index),
-			list_id: owner.list_id,
+			held: owner.held,
 		});
 	}
 
@@ -342,43 +371,4 @@ pub(crate) fn resolve_finding_var_name_live(
 		holder_id,
 		var_name_id,
 	)
-}
-
-#[cfg(test)]
-mod tests {
-	use super::{HolderKind, resolve_finding_var_name};
-
-	// A string table that knows one name and nothing else - u32::MAX in
-	// particular resolves to None, which is what drives the `?{id}` fallback.
-	fn strings(id: u32) -> Option<String> {
-		(id == 11).then(|| "reagent_list".to_string())
-	}
-
-	#[test]
-	fn an_alist_finding_renders_with_no_var_name_suffix() {
-		// Without the Alist arm this is "?4294967295", and refscanner.dm prints
-		// `alist #7.?4294967295` because `if(var_name)` sees a non-empty
-		// string.
-		let name = resolve_finding_var_name(&strings, HolderKind::Alist, 7, u32::MAX);
-		assert_eq!(name, "");
-	}
-
-	#[test]
-	fn the_alist_arm_does_not_swallow_names_it_should_resolve() {
-		// Guards against the early return being written too broadly - an alist
-		// with a real id, and any other kind carrying u32::MAX, must be
-		// untouched.
-		assert_eq!(
-			resolve_finding_var_name(&strings, HolderKind::Alist, 7, 11),
-			"reagent_list"
-		);
-		assert_eq!(
-			resolve_finding_var_name(&strings, HolderKind::Turf, 14732, 11),
-			"reagent_list"
-		);
-		assert_eq!(
-			resolve_finding_var_name(&strings, HolderKind::Datum, 7, u32::MAX),
-			"?4294967295"
-		);
-	}
 }

@@ -17,6 +17,7 @@
 #include "harness\assertions.dm"
 #include "harness\findings.dm"
 #include "harness\runner.dm"
+#include "tests\alists.dm"
 #include "tests\direct_vars.dm"
 #include "tests\ignore.dm"
 #include "tests\keys.dm"

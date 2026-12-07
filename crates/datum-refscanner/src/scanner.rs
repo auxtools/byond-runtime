@@ -2,8 +2,10 @@
 //!
 //! The traversal itself lives in `byond_heap::walk` - this is the filter that
 //! used to be inlined into it. [`VictimVisitor`] sees every value the walk
-//! finds and keeps the ones matching the victim, plus every list-to-list edge
-//! so [`run`] can expand ownership transitively.
+//! finds and keeps the ones matching the victim, plus every container-to-
+//! container edge so [`run`] can expand ownership transitively.
+
+use std::fmt;
 
 use byond_heap::{
 	debug_line,
@@ -12,15 +14,15 @@ use byond_heap::{
 };
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use serde::Serialize;
 
 // Moved to `byond_heap::walk` with the traversal, but re-exported here because
 // `resolve`, `output` and `hook` all name them through this module, and their
 // `Serialize` shape is this crate's JSON contract with refscanner.dm (pinned by
 // output.rs's wire-contract test).
 pub use byond_heap::walk::{
-	ALIST_KEY_SLOT, CLIENT_SLOT_A, CLIENT_SLOT_B, CLIENT_SLOT_IMAGES, CLIENT_SLOT_MOB,
-	CLIENT_SLOT_SCREEN, CLIENT_SLOT_WORLD, HolderKind, ProcField, TableStats, VIS_CONTENTS_SLOT,
-	VIS_LOCS_SLOT,
+	CLIENT_SLOT_EYE, CLIENT_SLOT_IMAGES, CLIENT_SLOT_MOB, CLIENT_SLOT_SCREEN, CLIENT_SLOT_STATOBJ,
+	CLIENT_SLOT_VIRTUAL_EYE, HolderKind, ProcField, TableStats, VIS_CONTENTS_SLOT, VIS_LOCS_SLOT,
 };
 
 type FxIndexSet<T> = IndexSet<T, FxBuildHasher>;
@@ -28,6 +30,72 @@ type FxIndexSet<T> = IndexSet<T, FxBuildHasher>;
 /// Tag 15 (`0x0F`) is `/list`. Matches `scanner`'s long-standing literal and
 /// `globals.rs`'s comment on `list_table_ptr`.
 const TAG_LIST: u32 = 15;
+/// Tag `0x55` is `/alist`, whose ids index the alist table.
+const TAG_ALIST: u32 = 0x55;
+
+/// A `/list` or an `/alist`. The two have separate id spaces - list #7 and
+/// alist #7 are unrelated - so every set and edge in the owner search keys on
+/// this rather than on a bare id.
+///
+/// On the wire it is one key, `list_id` or `alist_id`, so `refscanner.dm` can
+/// never read an alist's number as a list's. Rows flatten it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub enum Container {
+	#[serde(rename = "list_id")]
+	List(u32),
+	#[serde(rename = "alist_id")]
+	Alist(u32),
+}
+
+/// The text report's spelling of the same key: `list_id=7` or `alist_id=7`.
+impl fmt::Display for Container {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Container::List(id) => write!(f, "list_id={id}"),
+			Container::Alist(id) => write!(f, "alist_id={id}"),
+		}
+	}
+}
+
+impl Container {
+	/// The container a value refers to, if it refers to one. `tag` must be
+	/// masked to its low byte already.
+	fn from_value(tag: u32, data: u32) -> Option<Self> {
+		match tag {
+			TAG_LIST => Some(Container::List(data)),
+			TAG_ALIST => Some(Container::Alist(data)),
+			_ => None,
+		}
+	}
+
+	/// How an owner row names this container when it is the holder.
+	pub fn holder(self) -> (HolderKind, u32) {
+		match self {
+			Container::List(id) => (HolderKind::List, id),
+			Container::Alist(id) => (HolderKind::Alist, id),
+		}
+	}
+
+	/// The container an owner row's holder is, if the holder is one.
+	pub fn from_holder(kind: HolderKind, id: u32) -> Option<Self> {
+		match kind {
+			HolderKind::List => Some(Container::List(id)),
+			HolderKind::Alist => Some(Container::Alist(id)),
+			HolderKind::Datum
+			| HolderKind::AtomA
+			| HolderKind::AtomB
+			| HolderKind::Area
+			| HolderKind::Image
+			| HolderKind::Client
+			| HolderKind::GlobalVar
+			| HolderKind::Turf => None,
+		}
+	}
+}
+
+fn is_container_tag(raw_tag: u32) -> bool {
+	matches!(raw_tag & 0xFF, TAG_LIST | TAG_ALIST)
+}
 
 /// Debug-only near-miss cap: data matched but the tag didn't. Bounded because a
 /// numeric value equal to a datum id matches thousands of slots on a real
@@ -43,50 +111,61 @@ pub struct Finding {
 	pub type_id: u32,
 }
 
+/// Where in a container the victim sits.
 #[derive(Debug, Clone, Copy)]
 pub enum ListSlot {
+	/// A `/list` element. An alist has no elements.
 	Vector(u32),
+	/// An assoc value, in either container.
 	Assoc,
-	/// Held as an assoc **key**. The `u32` is how many `Vector` rows for the
-	/// same list got folded into this one - see
-	/// [`VictimVisitor::fold_list_key_rows`].
+	/// An assoc **key**, in either container. For a `/list` the `u32` is how
+	/// many `Vector` rows for the same list got folded into this one - see
+	/// [`VictimVisitor::fold_list_key_rows`]. Always 0 for an alist, whose keys
+	/// have no element slot.
 	Key(u32),
 }
 
+/// Where in its holder a leaking container sits.
 #[derive(Debug, Clone, Copy)]
 pub enum ListOwnerSlot {
+	/// A named var, a global, a client slot or a vis vector.
 	Var,
+	/// A `/list` element.
 	Vector(u32),
+	/// An assoc value, in either container.
 	AssocValue { key_tag: u32, key_data: u32 },
+	/// An `/alist` key. A `/list` key is also an element, so it shows up as
+	/// [`ListOwnerSlot::Vector`] instead.
+	AlistKey,
 }
 
 #[derive(Debug, Clone)]
 pub struct ListFinding {
-	pub list_id: u32,
+	pub container: Container,
 	pub slot: ListSlot,
 	pub length: u32,
 	pub ref_count: u32,
 }
 
-/// A datum/atom/global/list slot that holds a tag=15 (list) Value pointing at
-/// one of the leaking lists found during the scan.
+/// A slot that holds one of the leaking containers found during the scan.
+/// When the holder is itself a container, `holder_kind` is `List` or `Alist`.
 #[derive(Debug, Clone)]
 pub struct ListOwner {
 	pub holder_kind: HolderKind,
 	pub holder_id: u32,
-	/// var_name_id string-table ID; u32::MAX for list-element owners.
+	/// var_name_id string-table ID; u32::MAX for container owners.
 	pub var_name_id: u32,
 	/// ObjTypepath index; u32::MAX when not applicable.
 	pub type_id: u32,
-	/// Which leaking list this slot holds.
-	pub list_id: u32,
+	/// Which leaking container this slot holds.
+	pub held: Container,
 	pub slot: ListOwnerSlot,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct ListEdge {
-	parent_list_id: u32,
-	child_list_id: u32,
+	parent: Container,
+	child: Container,
 	slot: ListOwnerSlot,
 }
 
@@ -114,8 +193,8 @@ pub struct SuspendedProcFinding {
 	pub index: u32,
 }
 
-/// A suspended proc slot holding a tag=15 (list) Value pointing at one of the
-/// leaking lists. Its own row rather than a [`ListOwner`], because `HolderKind`
+/// A suspended proc slot holding one of the leaking containers. Its own row
+/// rather than a [`ListOwner`], because `HolderKind`
 /// has no proc variant and folding one in would drop the filename, line, field
 /// and local index - which is the whole reason a proc finding is actionable.
 #[derive(Debug, Clone)]
@@ -127,8 +206,8 @@ pub struct SuspendedProcListOwner {
 	pub field: ProcField,
 	/// Same meaning as [`SuspendedProcFinding::index`].
 	pub index: u32,
-	/// Which leaking list this slot holds.
-	pub list_id: u32,
+	/// Which leaking container this slot holds.
+	pub held: Container,
 }
 
 #[derive(Debug, Default)]
@@ -180,18 +259,18 @@ impl ScanReport {
 
 /// Collects everything that still points at one victim `Value`.
 ///
-/// Runs over two passes with different state: during the list pass
-/// `list_targets` is empty and the visitor only records edges and direct
-/// hits; [`expand_owners`] then fills `list_targets` with the transitive
-/// leaking set before the instance passes, which is what lets a datum var
-/// holding an *intermediate* list be reported as an owner.
+/// Runs over two passes with different state: during the container pass (the
+/// list and alist tables) `list_targets` is empty and the visitor only records
+/// edges and direct hits; [`expand_owners`] then fills `list_targets` with the
+/// transitive leaking set before the holder passes, which is what lets a datum
+/// var holding an *intermediate* list or alist be reported as an owner.
 struct VictimVisitor {
 	leaked_tag: u32,
 	leaked_data: u32,
-	list_targets: FxIndexSet<u32>,
+	list_targets: FxIndexSet<Container>,
 	list_edges: Vec<ListEdge>,
-	/// Lists found to directly contain the victim, in discovery order.
-	leaking: FxIndexSet<u32>,
+	/// Containers found to directly hold the victim, in discovery order.
+	leaking: FxIndexSet<Container>,
 	report: ScanReport,
 }
 
@@ -241,23 +320,28 @@ impl VictimVisitor {
 				value_tag: tag,
 			});
 		}
-		if tag == TAG_LIST && self.list_targets.contains(&data) {
+		if let Some(held) = Container::from_value(tag, data)
+			&& self.list_targets.contains(&held)
+		{
 			self.report.list_owners.push(ListOwner {
 				holder_kind,
 				holder_id,
 				var_name_id,
 				type_id,
-				list_id: data,
+				held,
 				slot: ListOwnerSlot::Var,
 			});
 		}
 	}
 
-	/// A slot inside a list: direct hit records the containing list as leaking;
-	/// a list-typed value records an edge for the owner BFS.
-	fn list_slot(
+	/// A slot inside a list or alist: a direct hit records the container as
+	/// leaking; a value referring to a container records an edge for the owner
+	/// BFS.
+	fn container_slot(
 		&mut self,
-		list: &walk::ListRef,
+		container: Container,
+		length: u32,
+		ref_count: u32,
 		finding_slot: ListSlot,
 		edge_slot: ListOwnerSlot,
 		tag: u32,
@@ -265,17 +349,17 @@ impl VictimVisitor {
 	) {
 		if self.matches_victim(tag, data) {
 			self.report.list_findings.push(ListFinding {
-				list_id: list.id,
+				container,
 				slot: finding_slot,
-				length: list.length,
-				ref_count: list.ref_count,
+				length,
+				ref_count,
 			});
-			self.leaking.insert(list.id);
+			self.leaking.insert(container);
 		}
-		if tag == TAG_LIST {
+		if let Some(child) = Container::from_value(tag, data) {
 			self.list_edges.push(ListEdge {
-				parent_list_id: list.id,
-				child_list_id: data,
+				parent: container,
+				child,
 				slot: edge_slot,
 			});
 		}
@@ -284,25 +368,32 @@ impl VictimVisitor {
 	/// A key found in a `/list`'s assoc tree.
 	///
 	/// Records the finding and marks the list leaking, but pushes **no**
-	/// `ListEdge`, unlike every other list site. A `/list` key's owning
+	/// `ListEdge`, unlike every other container site. A `/list` key's owning
 	/// reference is its `vector_part` slot, which the vector pass already
-	/// turned into an identical edge; a second edge with the same parent would
-	/// emit a duplicate `ListOwner` row, because `expand_list_owner_edges`
-	/// only adds a parent to `known` after finishing the round it was found
-	/// in.
+	/// turned into an identical edge, and a second one would print the same
+	/// owner row twice.
 	fn list_key_slot(&mut self, list: &walk::ListRef, key: Value) {
 		// `leaked_tag` is stored pre-masked (see `run`), the raw key tag is
 		// not.
 		if !self.matches_victim(key.tag & 0xFF, key.data) {
 			return;
 		}
+		let container = Container::List(list.id);
 		self.report.list_findings.push(ListFinding {
-			list_id: list.id,
+			container,
 			slot: ListSlot::Key(0),
 			length: list.length,
 			ref_count: list.ref_count,
 		});
-		self.leaking.insert(list.id);
+		self.leaking.insert(container);
+	}
+
+	/// How many containers of one kind directly hold the victim.
+	fn leaking_count(&self, kind: HolderKind) -> usize {
+		self.leaking
+			.iter()
+			.filter(|container| container.holder().0 == kind)
+			.count()
 	}
 
 	/// Collapse each list's `Vector` rows into its `Key` row, recording how
@@ -321,27 +412,29 @@ impl VictimVisitor {
 	/// in a leak hunt that is the dangerous direction, because you fix the key
 	/// and the datum still leaks.
 	fn fold_list_key_rows(&mut self) {
-		let keyed: FxIndexSet<u32> = self
+		// `Container` keys, so an alist's key row can never swallow the element
+		// rows of the list that happens to share its number.
+		let keyed: FxIndexSet<Container> = self
 			.report
 			.list_findings
 			.iter()
 			.filter(|f| matches!(f.slot, ListSlot::Key(_)))
-			.map(|f| f.list_id)
+			.map(|f| f.container)
 			.collect();
 		if keyed.is_empty() {
 			return;
 		}
-		let mut folded: FxHashMap<u32, u32> = FxHashMap::default();
+		let mut folded: FxHashMap<Container, u32> = FxHashMap::default();
 		self.report.list_findings.retain(|f| {
-			let drop = matches!(f.slot, ListSlot::Vector(_)) && keyed.contains(&f.list_id);
+			let drop = matches!(f.slot, ListSlot::Vector(_)) && keyed.contains(&f.container);
 			if drop {
-				*folded.entry(f.list_id).or_default() += 1;
+				*folded.entry(f.container).or_default() += 1;
 			}
 			!drop
 		});
 		for f in &mut self.report.list_findings {
 			if let ListSlot::Key(count) = &mut f.slot {
-				*count = folded.get(&f.list_id).copied().unwrap_or(0);
+				*count = folded.get(&f.container).copied().unwrap_or(0);
 			}
 		}
 	}
@@ -388,8 +481,10 @@ impl VictimVisitor {
 				data,
 				false,
 			),
-			Site::ListVector { list, index } => self.list_slot(
-				list,
+			Site::ListVector { list, index } => self.container_slot(
+				Container::List(list.id),
+				list.length,
+				list.ref_count,
 				ListSlot::Vector(index),
 				ListOwnerSlot::Vector(index),
 				tag,
@@ -398,8 +493,10 @@ impl VictimVisitor {
 			// Both halves of the node are checked, independently: `A[D] = D`
 			// really is two references and reports as two holders.
 			Site::ListAssocValue { list, key } => {
-				self.list_slot(
-					list,
+				self.container_slot(
+					Container::List(list.id),
+					list.length,
+					list.ref_count,
 					ListSlot::Assoc,
 					ListOwnerSlot::AssocValue {
 						key_tag: key.tag & 0xFF,
@@ -427,7 +524,9 @@ impl VictimVisitor {
 				// because the scan walks suspended procs *after*
 				// `expand_owners` fills `list_targets` - move that walk above
 				// the owner search and every row here quietly vanishes.
-				if tag == TAG_LIST && self.list_targets.contains(&data) {
+				if let Some(held) = Container::from_value(tag, data)
+					&& self.list_targets.contains(&held)
+				{
 					self.report
 						.suspended_proc_list_owners
 						.push(SuspendedProcListOwner {
@@ -437,7 +536,7 @@ impl VictimVisitor {
 							line: proc.line,
 							field,
 							index,
-							list_id: data,
+							held,
 						});
 				}
 			}
@@ -461,42 +560,33 @@ impl VictimVisitor {
 				data,
 				false,
 			),
-			// An alist entry is a reference holder like any other.
-			// `var_name_id` is u32::MAX because an alist entry has a key, not a
-			// var name - see `resolve_finding_var_name`, which renders that as
-			// no suffix at all.
-			//
-			// Deliberately *not* `list_slot`: alist ids are their own id space
-			// (`walk::Site::AlistValue`), while `leaking`/`list_targets` hold
-			// `list_table_ptr` ids. Feeding one to the other would quietly
-			// conflate alist #7 with list #7.
-			Site::AlistValue { alist_id, key } => {
-				self.named_slot(
-					HolderKind::Alist,
-					alist_id,
-					u32::MAX,
-					u32::MAX,
+			// An alist entry is a list entry with an owning key: both halves
+			// can hold the victim or a leaking container. The key has nowhere
+			// else to live - an alist has no vector part - so this is the
+			// only site that will ever see it. `Container::Alist` keeps the
+			// alist's id apart from the list with the same number.
+			Site::AlistValue { alist, key } => {
+				let container = Container::Alist(alist.id);
+				self.container_slot(
+					container,
+					alist.length,
+					alist.ref_count,
+					ListSlot::Assoc,
+					ListOwnerSlot::AssocValue {
+						key_tag: key.tag & 0xFF,
+						key_data: key.data,
+					},
 					tag,
 					data,
-					true,
 				);
-				// An alist key is an owning reference with nowhere else to live
-				// - unlike a `/list`, an alist has no vector part, so this
-				// is the only site that will ever see it. Missing it made a
-				// datum held solely as an alist key report "no refs found".
-				//
-				// No near-misses: alists exist so numeric keys are allowed, so
-				// a numeric key equal to a datum id would collide
-				// constantly. Same call the client fixed slots make, for
-				// the same reason.
-				self.named_slot(
-					HolderKind::Alist,
-					alist_id,
-					u32::MAX,
-					ALIST_KEY_SLOT,
+				self.container_slot(
+					container,
+					alist.length,
+					alist.ref_count,
+					ListSlot::Key(0),
+					ListOwnerSlot::AlistKey,
 					key.tag & 0xFF,
 					key.data,
-					false,
 				);
 			}
 		}
@@ -506,21 +596,22 @@ impl VictimVisitor {
 impl HeapVisitor for VictimVisitor {
 	/// Runs for every value in the heap, about 15 million on MetaStation, and
 	/// about 89% of them cannot matter: the slow path only acts on a value
-	/// whose data equals the victim's, on a list-typed value, or on an assoc
-	/// key of either kind. Inlining this filter instead of calling the whole
-	/// match per value took about 80 ms off a 310 ms scan on both platforms.
+	/// whose data equals the victim's, on a value referring to a list or an
+	/// alist, or on an assoc key of either kind. Inlining this filter instead
+	/// of calling the whole match per value took about 80 ms off a 310 ms scan
+	/// on both platforms.
 	#[inline(always)]
 	fn visit_value(&mut self, site: Site<'_>, value: Value) {
 		let key_matters = match site {
 			Site::ListAssocValue { key, .. } => key.data == self.leaked_data,
-			// An alist key holding a leaking list is an owner, see the
+			// An alist key holding a leaking container is an owner, see the
 			// `AlistValue` arm.
 			Site::AlistValue { key, .. } => {
-				key.data == self.leaked_data || key.tag & 0xFF == TAG_LIST
+				key.data == self.leaked_data || is_container_tag(key.tag)
 			}
 			_ => false,
 		};
-		if value.data != self.leaked_data && value.tag & 0xFF != TAG_LIST && !key_matters {
+		if value.data != self.leaked_data && !is_container_tag(value.tag) && !key_matters {
 			return;
 		}
 		self.visit_value_slow(site, value);
@@ -528,51 +619,73 @@ impl HeapVisitor for VictimVisitor {
 
 	fn table_done(&mut self, kind: HolderKind, stats: &TableStats) {
 		let mut stats = *stats;
-		if kind == HolderKind::List {
-			// The list table is fully walked by now - vector pass and assoc
-			// tree both - so every row a list will produce is already in
-			// `list_findings`. Fold before the count below, though it makes no
-			// difference to it: `leaking` is per-list either way.
-			self.fold_list_key_rows();
-			// `list.varblocks` is overloaded in this crate's debug summary to
-			// mean "distinct lists directly holding the victim" - lists have
-			// no VarBlock, so the walk's count is always 0 here and this is
-			// the only writer.
-			stats.varblocks = self.leaking.len();
+		match kind {
+			HolderKind::List => {
+				// The list table is fully walked by now - vector pass and
+				// assoc tree both - so every row a list will produce is
+				// already in `list_findings`.
+				self.fold_list_key_rows();
+				// `varblocks` is overloaded in this crate's debug summary to
+				// mean "distinct containers of this kind directly holding the
+				// victim" - containers have no VarBlock, so the walk's count is
+				// always 0 here and this is the only writer.
+				stats.varblocks = self.leaking_count(HolderKind::List);
+			}
+			HolderKind::Alist => stats.varblocks = self.leaking_count(HolderKind::Alist),
+			HolderKind::Datum
+			| HolderKind::AtomA
+			| HolderKind::AtomB
+			| HolderKind::Area
+			| HolderKind::Image
+			| HolderKind::Client
+			| HolderKind::GlobalVar
+			| HolderKind::Turf => {}
 		}
 		*self.report.stats_mut(kind) = stats;
 	}
 }
 
+/// One round of the owner search: every edge whose child is in `frontier`
+/// becomes an owner row, and the parents not seen before become the next
+/// frontier.
+///
+/// A row is emitted even when its parent is already known. A container that
+/// holds the victim itself *and* holds another leaking container is a real
+/// owner of the second one, and skipping known parents dropped that row. Each
+/// container is in a frontier once, so no edge is emitted twice.
 fn expand_list_owner_edges(
-	frontier: &FxIndexSet<u32>,
-	known: &mut FxIndexSet<u32>,
+	frontier: &FxIndexSet<Container>,
+	known: &mut FxIndexSet<Container>,
 	edges: &[ListEdge],
 	report: &mut ScanReport,
-) -> FxIndexSet<u32> {
+) -> FxIndexSet<Container> {
 	let mut new_owners = FxIndexSet::default();
 	for edge in edges {
-		if !frontier.contains(&edge.child_list_id) || known.contains(&edge.parent_list_id) {
+		// A list inside itself adds a row about nothing.
+		if !frontier.contains(&edge.child) || edge.parent == edge.child {
 			continue;
 		}
+		let (holder_kind, holder_id) = edge.parent.holder();
 		report.list_owners.push(ListOwner {
-			holder_kind: HolderKind::List,
-			holder_id: edge.parent_list_id,
+			holder_kind,
+			holder_id,
 			var_name_id: u32::MAX,
 			type_id: u32::MAX,
-			list_id: edge.child_list_id,
+			held: edge.child,
 			slot: edge.slot,
 		});
-		new_owners.insert(edge.parent_list_id);
+		if !known.contains(&edge.parent) {
+			new_owners.insert(edge.parent);
+		}
 	}
 	known.extend(new_owners.iter().copied());
 	new_owners
 }
 
 /// Run the full scan for one leak event.
-/// Returns all datum/atom/global/list slots that still hold (leaked_tag,
-/// leaked_data), plus all slots transitively holding a list that contains the
-/// victim (BFS-expanded across arbitrarily deep list-in-list chains).
+/// Returns all datum/atom/global/list/alist slots that still hold (leaked_tag,
+/// leaked_data), plus all slots transitively holding a list or alist that
+/// contains the victim (BFS-expanded across arbitrarily deep chains of both).
 ///
 /// # Safety
 ///
@@ -581,18 +694,19 @@ fn expand_list_owner_edges(
 /// hook, which is where the caller already is.
 pub unsafe fn run(leaked_tag: u32, leaked_data: u32) -> ScanReport {
 	let mut visitor = VictimVisitor::new(leaked_tag & 0xFF, leaked_data);
-	// The list pass finds the lists that directly contain the victim and
-	// harvests every list-to-list edge on the way past, so the owner search
-	// never rescans; then every other pass runs with the search's result.
+	// The container pass finds the lists and alists that directly contain the
+	// victim and harvests every container-to-container edge on the way past,
+	// so the owner search never rescans; then every other pass runs with the
+	// search's result.
 	split::scan(&mut visitor, split::scan_threads());
 	visitor.report
 }
 
-/// Expand the lists the list pass found to the full transitive set of lists
-/// that (directly or indirectly) contain the victim, recording each owning
-/// list on the way, and hand that set to the passes after it as
-/// `list_targets`, so vars holding any intermediate list in the chain are
-/// reported as owners.
+/// Expand the containers the container pass found to the full transitive set
+/// that (directly or indirectly) contains the victim, recording each owning
+/// container on the way, and hand that set to the passes after it as
+/// `list_targets`, so vars holding any intermediate list or alist in the chain
+/// are reported as owners.
 fn expand_owners(visitor: &mut VictimVisitor) {
 	let edges = std::mem::take(&mut visitor.list_edges);
 	let mut all_leaking = std::mem::take(&mut visitor.leaking);
@@ -620,7 +734,7 @@ fn expand_owners(visitor: &mut VictimVisitor) {
 
 /// Every pass after the owner search, on the calling thread, in the order the
 /// threaded scan joins its results in. The threaded scan falls back to this
-/// when the turf budget runs out.
+/// when a turf budget runs out.
 ///
 /// # Safety
 ///
@@ -634,7 +748,7 @@ unsafe fn walk_holders_serial(visitor: &mut VictimVisitor) {
 	// Last, so these can only take near-miss slots the other walks left
 	// unused.
 	walk::walk_turfs(visitor);
-	walk::walk_alists(visitor);
+	walk::walk_turf_vis(visitor);
 }
 
 mod holder_pass;
@@ -647,50 +761,69 @@ mod split;
 mod tests {
 	use super::*;
 
+	const L10: Container = Container::List(10);
+	const L20: Container = Container::List(20);
+	const A30: Container = Container::Alist(30);
+
+	fn edge(parent: Container, child: Container, slot: ListOwnerSlot) -> ListEdge {
+		ListEdge {
+			parent,
+			child,
+			slot,
+		}
+	}
+
+	/// Runs the owner search from `leaking` to the end, the way
+	/// `expand_owners` does.
+	fn owner_search(leaking: &[Container], edges: &[ListEdge]) -> ScanReport {
+		let mut known: FxIndexSet<Container> = leaking.iter().copied().collect();
+		let mut frontier = known.clone();
+		let mut report = ScanReport::default();
+		while !frontier.is_empty() {
+			frontier = expand_list_owner_edges(&frontier, &mut known, edges, &mut report);
+		}
+		report
+	}
+
+	fn owner_rows(report: &ScanReport) -> Vec<(HolderKind, u32, Container)> {
+		report
+			.list_owners
+			.iter()
+			.map(|o| (o.holder_kind, o.holder_id, o.held))
+			.collect()
+	}
+
 	#[test]
 	fn owner_bfs_expands_from_prebuilt_edges_once_per_parent() {
+		// Alist 30 holds list 20 as a value, list 20 holds list 10 twice.
 		let edges = vec![
-			ListEdge {
-				parent_list_id: 20,
-				child_list_id: 10,
-				slot: ListOwnerSlot::Vector(2),
-			},
-			ListEdge {
-				parent_list_id: 30,
-				child_list_id: 20,
-				slot: ListOwnerSlot::AssocValue {
-					key_tag: 6,
-					key_data: 123,
-				},
-			},
-			ListEdge {
-				parent_list_id: 20,
-				child_list_id: 10,
-				slot: ListOwnerSlot::Vector(3),
-			},
+			edge(L20, L10, ListOwnerSlot::Vector(2)),
+			edge(A30, L20, ListOwnerSlot::AssocValue {
+				key_tag: 6,
+				key_data: 123,
+			}),
+			edge(L20, L10, ListOwnerSlot::Vector(3)),
 		];
-		let mut known = FxIndexSet::from_iter([10]);
-		let frontier = FxIndexSet::from_iter([10]);
+		let mut known = FxIndexSet::from_iter([L10]);
+		let frontier = FxIndexSet::from_iter([L10]);
 		let mut report = ScanReport::default();
 
 		let next = expand_list_owner_edges(&frontier, &mut known, &edges, &mut report);
-		assert_eq!(next.iter().copied().collect::<Vec<_>>(), vec![20]);
-		assert_eq!(known.iter().copied().collect::<Vec<_>>(), vec![10, 20]);
-		assert_eq!(report.list_owners.len(), 2);
-		assert_eq!(report.list_owners[0].holder_id, 20);
-		assert!(matches!(
-			report.list_owners[0].slot,
-			ListOwnerSlot::Vector(2)
-		));
-		assert_eq!(report.list_owners[1].holder_id, 20);
+		assert_eq!(next.iter().copied().collect::<Vec<_>>(), vec![L20]);
+		assert_eq!(known.iter().copied().collect::<Vec<_>>(), vec![L10, L20]);
+		assert_eq!(owner_rows(&report), vec![
+			(HolderKind::List, 20, L10),
+			(HolderKind::List, 20, L10),
+		]);
 		assert!(matches!(
 			report.list_owners[1].slot,
 			ListOwnerSlot::Vector(3)
 		));
 
 		let next = expand_list_owner_edges(&next, &mut known, &edges, &mut report);
-		assert_eq!(next.iter().copied().collect::<Vec<_>>(), vec![30]);
-		assert_eq!(known.iter().copied().collect::<Vec<_>>(), vec![10, 20, 30]);
+		assert_eq!(next.iter().copied().collect::<Vec<_>>(), vec![A30]);
+		assert_eq!(report.list_owners[2].holder_kind, HolderKind::Alist);
+		assert_eq!(report.list_owners[2].holder_id, 30);
 		assert!(matches!(
 			report.list_owners[2].slot,
 			ListOwnerSlot::AssocValue {
@@ -704,6 +837,33 @@ mod tests {
 		assert_eq!(report.list_owners.len(), 3);
 	}
 
+	#[test]
+	fn a_container_holding_the_victim_still_owns_another_leaking_one() {
+		// Alist 30 holds the victim itself and holds list 10, which holds the
+		// victim too. Both start out leaking, and "alist 30 owns list 10" is
+		// still a real owner row.
+		let report = owner_search(&[L10, A30], &[edge(A30, L10, ListOwnerSlot::AlistKey)]);
+		assert_eq!(owner_rows(&report), vec![(HolderKind::Alist, 30, L10)]);
+	}
+
+	#[test]
+	fn a_list_inside_itself_is_not_its_own_owner() {
+		let report = owner_search(&[L10], &[edge(L10, L10, ListOwnerSlot::Vector(0))]);
+		assert!(report.list_owners.is_empty());
+	}
+
+	#[test]
+	fn the_owner_search_keeps_a_list_and_an_alist_with_one_number_apart() {
+		// Alist 10 leaks; list 10 is held by list 20 and must not be reported
+		// as leaking because it shares a number with the alist.
+		let report = owner_search(&[Container::Alist(10)], &[edge(
+			L20,
+			L10,
+			ListOwnerSlot::Vector(0),
+		)]);
+		assert!(report.list_owners.is_empty());
+	}
+
 	fn test_list(id: u32, length: u32, ref_count: u32) -> walk::ListRef {
 		walk::ListRef {
 			id,
@@ -714,6 +874,14 @@ mod tests {
 		}
 	}
 
+	fn test_alist(id: u32) -> walk::AlistRef {
+		walk::AlistRef {
+			id,
+			length: 2,
+			ref_count: 3,
+		}
+	}
+
 	fn holder(kind: HolderKind, id: u32, type_id: u32) -> walk::Holder {
 		walk::Holder { kind, id, type_id }
 	}
@@ -721,7 +889,7 @@ mod tests {
 	#[test]
 	fn var_slot_records_finding_near_miss_and_owner_the_way_the_inline_scan_did() {
 		let mut v = VictimVisitor::new(0x21, 4242);
-		v.list_targets.insert(99);
+		v.list_targets.insert(Container::List(99));
 		let h = holder(HolderKind::Datum, 7, 3);
 
 		// Exact hit -> finding, no near-miss.
@@ -764,7 +932,42 @@ mod tests {
 		assert_eq!(v.report.near_misses.len(), 1);
 		assert_eq!(v.report.near_misses[0].value_tag, 0x2A);
 		assert_eq!(v.report.list_owners.len(), 1);
-		assert_eq!(v.report.list_owners[0].list_id, 99);
+		assert_eq!(v.report.list_owners[0].held, Container::List(99));
+	}
+
+	#[test]
+	fn a_var_holding_a_leaking_alist_owns_it() {
+		// The other half of following alists: a datum var holding alist 99 is
+		// the row that names who keeps the alist alive.
+		let mut v = VictimVisitor::new(0x21, 4242);
+		v.list_targets.insert(Container::Alist(99));
+		let h = holder(HolderKind::Datum, 7, 3);
+
+		v.visit_value(
+			Site::Var {
+				holder: &h,
+				var_name_id: 13,
+			},
+			Value {
+				tag: TAG_ALIST,
+				data: 99,
+			},
+		);
+		// List 99 is not leaking, only alist 99 is.
+		v.visit_value(
+			Site::Var {
+				holder: &h,
+				var_name_id: 14,
+			},
+			Value {
+				tag: TAG_LIST,
+				data: 99,
+			},
+		);
+
+		assert_eq!(v.report.list_owners.len(), 1);
+		assert_eq!(v.report.list_owners[0].held, Container::Alist(99));
+		assert_eq!(v.report.list_owners[0].var_name_id, 13);
 	}
 
 	#[test]
@@ -847,7 +1050,7 @@ mod tests {
 				index: 1,
 			},
 			Value {
-				tag: TAG_LIST,
+				tag: TAG_ALIST,
 				data: 77,
 			},
 		);
@@ -868,13 +1071,16 @@ mod tests {
 			v.report.list_findings[0].slot,
 			ListSlot::Vector(0)
 		));
-		assert_eq!(v.leaking.iter().copied().collect::<Vec<_>>(), vec![5]);
+		assert_eq!(v.leaking.iter().copied().collect::<Vec<_>>(), vec![
+			Container::List(5)
+		]);
 		assert_eq!(v.report.list_owners.len(), 0, "owners come from the BFS");
 
-		// Both list-typed values become edges, the assoc one carrying its key.
+		// Both container values become edges - an alist element too - and the
+		// assoc one carries its key.
 		assert_eq!(v.list_edges.len(), 2);
-		assert_eq!(v.list_edges[0].child_list_id, 77);
-		assert_eq!(v.list_edges[1].child_list_id, 88);
+		assert_eq!(v.list_edges[0].child, Container::Alist(77));
+		assert_eq!(v.list_edges[1].child, Container::List(88));
 		assert!(matches!(v.list_edges[1].slot, ListOwnerSlot::AssocValue {
 			key_tag: 6,
 			key_data: 900
@@ -970,7 +1176,7 @@ mod tests {
 		// datum sitting inside a list that only a sleeping proc holds produced
 		// no row at all, and the victim read as unreferenced.
 		let mut v = VictimVisitor::new(0x21, 4242);
-		v.list_targets.insert(99);
+		v.list_targets.insert(Container::List(99));
 		let proc = test_proc();
 
 		v.visit_value(
@@ -993,7 +1199,7 @@ mod tests {
 		assert_eq!(owner.line, 12);
 		assert_eq!(owner.field, ProcField::Local);
 		assert_eq!(owner.index, 4);
-		assert_eq!(owner.list_id, 99);
+		assert_eq!(owner.held, Container::List(99));
 		assert!(
 			v.report.suspended_proc_findings.is_empty(),
 			"the slot holds a list, not the victim"
@@ -1005,7 +1211,7 @@ mod tests {
 		// Every proc frame on a live world holds lists. Only the ones in
 		// `list_targets` are on a path to the victim.
 		let mut v = VictimVisitor::new(0x21, 4242);
-		v.list_targets.insert(99);
+		v.list_targets.insert(Container::List(99));
 		let proc = test_proc();
 
 		v.visit_value(
@@ -1017,6 +1223,18 @@ mod tests {
 			Value {
 				tag: TAG_LIST,
 				data: 100,
+			},
+		);
+		// Same number as the targeted list, but an alist.
+		v.visit_value(
+			Site::ProcSlot {
+				proc: &proc,
+				field: ProcField::Dot,
+				index: u32::MAX,
+			},
+			Value {
+				tag: TAG_ALIST,
+				data: 99,
 			},
 		);
 
@@ -1053,16 +1271,16 @@ mod tests {
 	}
 
 	#[test]
-	fn a_datum_held_only_as_an_alist_key_is_a_finding() {
-		// The hole this whole change exists for. An alist has no vector part,
-		// so its BST node's key is the reference's only home - before the key
-		// half of the arm existed, this produced zero findings and the victim
-		// read as unreferenced.
+	fn a_datum_held_only_as_an_alist_key_is_an_alist_key_row() {
+		// An alist has no vector part, so its BST node's key is the reference's
+		// only home. Without the key half of the arm this produced no row and
+		// the victim read as unreferenced.
 		let mut v = VictimVisitor::new(0x21, 4242);
+		let alist = test_alist(7);
 
 		v.visit_value(
 			Site::AlistValue {
-				alist_id: 7,
+				alist: &alist,
 				key: Value {
 					tag: 0x21,
 					data: 4242,
@@ -1073,27 +1291,28 @@ mod tests {
 			Value { tag: 0x2A, data: 1 },
 		);
 
-		assert_eq!(v.report.findings.len(), 1);
-		let f = &v.report.findings[0];
-		assert_eq!(f.holder_kind, HolderKind::Alist);
-		assert_eq!(f.holder_id, 7);
-		assert_eq!(f.var_name_id, ALIST_KEY_SLOT, "keyed, and the key half");
+		assert_eq!(v.report.list_findings.len(), 1);
+		let f = &v.report.list_findings[0];
+		assert_eq!(f.container, Container::Alist(7));
+		assert!(matches!(f.slot, ListSlot::Key(0)), "got {:?}", f.slot);
+		assert_eq!((f.length, f.ref_count), (2, 3));
+		assert_eq!(v.leaking.iter().copied().collect::<Vec<_>>(), vec![
+			Container::Alist(7)
+		]);
 		assert!(
 			v.report.near_misses.is_empty(),
-			"alist keys record no near-misses - numeric keys are the point of alists"
+			"alist entries record no near-misses, the same as list entries"
 		);
 	}
 
 	#[test]
-	fn an_alist_key_holding_a_leaking_list_owns_it() {
-		// Mirrors the value-side test below it. A list used as an alist key is
-		// still an owner, and must not join the list id space on the way.
+	fn an_alist_key_holding_a_list_is_an_edge_for_the_owner_search() {
 		let mut v = VictimVisitor::new(0x21, 4242);
-		v.list_targets.insert(99);
+		let alist = test_alist(7);
 
 		v.visit_value(
 			Site::AlistValue {
-				alist_id: 7,
+				alist: &alist,
 				key: Value {
 					tag: TAG_LIST,
 					data: 99,
@@ -1102,15 +1321,28 @@ mod tests {
 			Value { tag: 0x2A, data: 1 },
 		);
 
-		assert_eq!(v.report.list_owners.len(), 1);
-		let owner = &v.report.list_owners[0];
-		assert_eq!(owner.holder_kind, HolderKind::Alist);
-		assert_eq!(owner.holder_id, 7);
-		assert_eq!(owner.list_id, 99);
+		assert_eq!(v.list_edges.len(), 1);
+		assert_eq!(v.list_edges[0].parent, Container::Alist(7));
+		assert_eq!(v.list_edges[0].child, Container::List(99));
+		assert!(matches!(v.list_edges[0].slot, ListOwnerSlot::AlistKey));
 		assert!(
 			v.leaking.is_empty(),
-			"alist ids must never enter `leaking`, which holds list-table ids"
+			"holding a list is not holding the victim"
 		);
+	}
+
+	#[test]
+	fn table_stats_count_leaking_lists_and_alists_apart() {
+		// `varblocks` per container table is "how many of these hold the
+		// victim", so one leaking alist must not show up in the list row.
+		let mut v = VictimVisitor::new(0x21, 4242);
+		v.leaking.insert(Container::List(1));
+		v.leaking.insert(Container::Alist(1));
+		v.leaking.insert(Container::Alist(2));
+		v.table_done(HolderKind::List, &TableStats::default());
+		v.table_done(HolderKind::Alist, &TableStats::default());
+		assert_eq!(v.report.list.varblocks, 1);
+		assert_eq!(v.report.alist.varblocks, 2);
 	}
 
 	#[test]
@@ -1165,6 +1397,7 @@ mod tests {
 	fn a_key_and_value_both_matching_report_two_holders() {
 		// `A[D] = D` really is two references, so it has to read as two.
 		let mut v = VictimVisitor::new(0x21, 4242);
+		let alist = test_alist(7);
 		let victim = Value {
 			tag: 0x21,
 			data: 4242,
@@ -1172,18 +1405,57 @@ mod tests {
 
 		v.visit_value(
 			Site::AlistValue {
-				alist_id: 7,
+				alist: &alist,
 				key: victim,
 			},
 			victim,
 		);
 
-		assert_eq!(v.report.findings.len(), 2);
-		assert_eq!(v.report.findings[0].var_name_id, u32::MAX, "the value half");
-		assert_eq!(
-			v.report.findings[1].var_name_id, ALIST_KEY_SLOT,
+		assert_eq!(v.report.list_findings.len(), 2);
+		assert!(
+			matches!(v.report.list_findings[0].slot, ListSlot::Assoc),
+			"the value half"
+		);
+		assert!(
+			matches!(v.report.list_findings[1].slot, ListSlot::Key(0)),
 			"the key half"
 		);
+	}
+
+	#[test]
+	fn an_alist_key_row_never_folds_the_rows_of_the_list_with_its_number() {
+		// List 7 has the victim as an element; alist 7 has it as a key. A fold
+		// keyed on the bare number would swallow the list's element row.
+		let mut v = VictimVisitor::new(0x21, 4242);
+		let list = test_list(7, 1, 1);
+		let alist = test_alist(7);
+		let victim = Value {
+			tag: 0x21,
+			data: 4242,
+		};
+
+		v.visit_value(
+			Site::ListVector {
+				list: &list,
+				index: 0,
+			},
+			victim,
+		);
+		v.visit_value(
+			Site::AlistValue {
+				alist: &alist,
+				key: victim,
+			},
+			Value { tag: 0x2A, data: 1 },
+		);
+		v.table_done(HolderKind::List, &TableStats::default());
+
+		let rows: Vec<Container> = v.report.list_findings.iter().map(|f| f.container).collect();
+		assert_eq!(rows, vec![Container::List(7), Container::Alist(7)]);
+		assert!(matches!(
+			v.report.list_findings[0].slot,
+			ListSlot::Vector(0)
+		));
 	}
 
 	#[test]
@@ -1211,14 +1483,13 @@ mod tests {
 	}
 
 	#[test]
-	fn an_alist_entry_holding_the_victim_is_a_finding() {
-		// The arm this covers used to be `Site::AlistValue { .. } => {}`, so an
-		// empty arm fails here rather than silently dropping the holder.
+	fn an_alist_value_holding_the_victim_is_an_alist_value_row() {
 		let mut v = VictimVisitor::new(0x21, 4242);
+		let alist = test_alist(7);
 
 		v.visit_value(
 			Site::AlistValue {
-				alist_id: 7,
+				alist: &alist,
 				key: Value { tag: 6, data: 123 },
 			},
 			Value {
@@ -1227,48 +1498,44 @@ mod tests {
 			},
 		);
 
-		assert_eq!(v.report.findings.len(), 1);
-		let f = &v.report.findings[0];
-		assert_eq!(f.holder_kind, HolderKind::Alist);
-		assert_eq!(f.holder_id, 7);
-		assert_eq!(
-			f.var_name_id,
-			u32::MAX,
-			"an alist entry is keyed, not named"
-		);
+		assert!(v.report.findings.is_empty(), "an alist row, not a var row");
+		assert_eq!(v.report.list_findings.len(), 1);
+		let f = &v.report.list_findings[0];
+		assert_eq!(f.container, Container::Alist(7));
+		assert!(matches!(f.slot, ListSlot::Assoc));
+		assert_eq!((f.length, f.ref_count), (2, 3));
 	}
 
 	#[test]
-	fn an_alist_holding_a_leaking_list_owns_it_without_joining_the_list_id_space() {
-		// The wrong-but-compiling failure: routing alists through `list_slot`
-		// would put alist #7 into `leaking`, where every later stage reads it
-		// as list #7.
+	fn alist_values_holding_containers_are_edges_tagged_as_alists() {
+		// An alist holding a list, and an alist holding an alist. Both edges
+		// carry the parent as `Container::Alist`, so the owner search can walk
+		// up past the alist instead of stopping at it.
 		let mut v = VictimVisitor::new(0x21, 4242);
-		v.list_targets.insert(99);
+		let alist = test_alist(7);
+		for (data_tag, data) in [(TAG_LIST, 99), (TAG_ALIST, 8)] {
+			v.visit_value(
+				Site::AlistValue {
+					alist: &alist,
+					key: Value { tag: 6, data: 123 },
+				},
+				Value {
+					tag: data_tag,
+					data,
+				},
+			);
+		}
 
-		v.visit_value(
-			Site::AlistValue {
-				alist_id: 7,
-				key: Value { tag: 6, data: 123 },
-			},
-			Value {
-				tag: TAG_LIST,
-				data: 99,
-			},
-		);
-
-		assert_eq!(v.report.list_owners.len(), 1);
-		let owner = &v.report.list_owners[0];
-		assert_eq!(owner.holder_kind, HolderKind::Alist);
-		assert_eq!(owner.holder_id, 7);
-		assert_eq!(owner.list_id, 99);
-		assert!(
-			v.leaking.is_empty(),
-			"an alist id must never enter the list-table id space"
-		);
-		assert!(
-			v.list_edges.is_empty(),
-			"and must never seed the list-to-list owner BFS"
-		);
+		let edges: Vec<(Container, Container)> =
+			v.list_edges.iter().map(|e| (e.parent, e.child)).collect();
+		assert_eq!(edges, vec![
+			(Container::Alist(7), Container::List(99)),
+			(Container::Alist(7), Container::Alist(8)),
+		]);
+		assert!(matches!(v.list_edges[0].slot, ListOwnerSlot::AssocValue {
+			key_tag: 6,
+			key_data: 123
+		}));
+		assert!(v.report.list_owners.is_empty(), "owners come from the BFS");
 	}
 }

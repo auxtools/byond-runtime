@@ -125,21 +125,21 @@ fn debug_scan_report(phase: &str, report: &scanner::ScanReport) {
 	for lf in &report.list_findings {
 		match lf.slot {
 			scanner::ListSlot::Vector(idx) => debug_line!(
-				"{phase} list finding: list_id={} index={idx} length={} ref_count={}",
-				lf.list_id,
+				"{phase} list finding: {} index={idx} length={} ref_count={}",
+				lf.container,
 				lf.length,
 				lf.ref_count
 			),
 			scanner::ListSlot::Assoc => debug_line!(
-				"{phase} list finding (assoc value): list_id={} length={} ref_count={}",
-				lf.list_id,
+				"{phase} list finding (assoc value): {} length={} ref_count={}",
+				lf.container,
 				lf.length,
 				lf.ref_count
 			),
 			scanner::ListSlot::Key(folded) => debug_line!(
-				"{phase} list finding (assoc key, folded {folded} element rows): list_id={} \
-				 length={} ref_count={}",
-				lf.list_id,
+				"{phase} list finding (assoc key, folded {folded} element rows): {} length={} \
+				 ref_count={}",
+				lf.container,
 				lf.length,
 				lf.ref_count
 			),
@@ -151,28 +151,33 @@ fn debug_scan_report(phase: &str, report: &scanner::ScanReport) {
 			resolve_finding_var_name_live(owner.holder_kind, owner.holder_id, owner.var_name_id);
 		match owner.slot {
 			scanner::ListOwnerSlot::Var => debug_line!(
-				"{phase} list owner: holder_kind={} holder_id={} var_name={} list_id={}",
+				"{phase} list owner: holder_kind={} holder_id={} var_name={} {}",
 				owner.holder_kind.as_str(),
 				owner.holder_id,
 				var_name,
-				owner.list_id,
+				owner.held,
 			),
 			scanner::ListOwnerSlot::Vector(idx) => debug_line!(
-				"{phase} list owner: holder_kind=list holder_id={} index={} list_id={}",
+				"{phase} list owner: holder_kind=list holder_id={} index={} {}",
 				owner.holder_id,
 				idx,
-				owner.list_id,
+				owner.held,
 			),
 			scanner::ListOwnerSlot::AssocValue { key_tag, key_data } => {
 				let key = unsafe { format_assoc_key(key_tag, key_data) };
 				debug_line!(
-					"{phase} list owner: holder_kind=list holder_id={} assoc_value key={} \
-					 list_id={}",
+					"{phase} list owner: holder_kind={} holder_id={} assoc_value key={} {}",
+					owner.holder_kind.as_str(),
 					owner.holder_id,
 					key,
-					owner.list_id,
+					owner.held,
 				);
 			}
+			scanner::ListOwnerSlot::AlistKey => debug_line!(
+				"{phase} list owner: holder_kind=alist holder_id={} key {}",
+				owner.holder_id,
+				owner.held,
+			),
 		}
 	}
 
@@ -206,12 +211,12 @@ fn debug_scan_report(phase: &str, report: &scanner::ScanReport) {
 			.unwrap_or_else(|| format!("?proc_{}", owner.proc_id));
 		let filename = unsafe { resolve_string(owner.filename_id) }.unwrap_or_default();
 		debug_line!(
-			"{phase} suspended proc list owner: {} {} @ {}:{} -> list {}",
+			"{phase} suspended proc list owner: {} {} @ {}:{} -> {}",
 			proc_name,
 			proc_slot_label(owner.field, owner.index),
 			filename,
 			owner.line,
-			owner.list_id
+			owner.held
 		);
 	}
 }

@@ -1,8 +1,8 @@
 //! Every pass after the owner search, as one queue of jobs for
 //! [`super::split`]'s threads.
 //!
-//! The jobs are in the serial scan's pass order, with the datum, atom, turf
-//! and alist tables cut into ranges. Each job's rows come back as their own
+//! The jobs are in the serial scan's pass order, with the datum, atom and both
+//! turf tables cut into ranges. Each job's rows come back as their own
 //! `ScanReport`, and [`merge_holder_parts`] appends them in job order, which is
 //! the order the serial scan would have found them in.
 
@@ -15,8 +15,8 @@ use std::{
 use byond_heap::walk::{self, HeapVisitor, HolderKind, TurfBudget};
 
 use super::{
-	FxIndexSet, MAX_NEAR_MISSES, ScanReport, VictimVisitor,
-	split::{RANGES_PER_THREAD, add_stats},
+	Container, FxIndexSet, MAX_NEAR_MISSES, ScanReport, VictimVisitor,
+	split::{add_stats, ranges},
 };
 
 /// Equal bucket ranges are far from equal work: on a map of 520,192 cells or
@@ -25,9 +25,9 @@ use super::{
 /// would leave every node to a handful of big ranges.
 const MAX_TURF_RANGE: usize = 1024;
 
-/// Every kind a holder job can report stats for: all but `List`, whose stats
-/// the list pass owns.
-const HOLDER_KINDS: [HolderKind; 9] = [
+/// Every kind a holder job can report stats for: all but `List` and `Alist`,
+/// whose stats the container pass owns.
+const HOLDER_KINDS: [HolderKind; 8] = [
 	HolderKind::Datum,
 	HolderKind::AtomA,
 	HolderKind::AtomB,
@@ -36,7 +36,6 @@ const HOLDER_KINDS: [HolderKind; 9] = [
 	HolderKind::Client,
 	HolderKind::GlobalVar,
 	HolderKind::Turf,
-	HolderKind::Alist,
 ];
 
 #[derive(Debug)]
@@ -47,7 +46,7 @@ pub(super) enum Job {
 	SuspendedProcs,
 	ClientWaits,
 	Turfs(Range<usize>),
-	Alists(Range<usize>),
+	TurfVis(Range<usize>),
 }
 
 /// One finished job: its index in the queue and the rows it found.
@@ -55,7 +54,11 @@ pub(super) type HolderPart = (usize, ScanReport);
 
 pub(super) struct HolderJobs {
 	pub(super) jobs: Vec<Job>,
+	/// The turf var table's node budget.
 	pub(super) budget: TurfBudget,
+	/// The cell-tracking table's, kept apart so one table's nodes cannot use
+	/// up the other's.
+	pub(super) vis_budget: TurfBudget,
 	next: AtomicUsize,
 }
 
@@ -80,13 +83,20 @@ impl HolderJobs {
 		jobs.extend([Job::Clients, Job::SuspendedProcs, Job::ClientWaits]);
 		let buckets = walk::turf_bucket_count().unwrap_or(0);
 		jobs.extend(ranges(buckets, threads, MAX_TURF_RANGE).map(Job::Turfs));
-		let alists = walk::alist_table_len().unwrap_or(0);
-		jobs.extend(ranges(alists, threads, usize::MAX).map(Job::Alists));
+		let vis_buckets = walk::turf_vis_bucket_count().unwrap_or(0);
+		jobs.extend(ranges(vis_buckets, threads, MAX_TURF_RANGE).map(Job::TurfVis));
 		Self {
 			jobs,
 			budget: TurfBudget::new(),
+			vis_budget: TurfBudget::new(),
 			next: AtomicUsize::new(0),
 		}
+	}
+
+	/// Whether either turf table ran out of nodes, which makes the threaded
+	/// result depend on timing.
+	pub(super) fn cut(&self) -> bool {
+		self.budget.cut() || self.vis_budget.cut()
 	}
 
 	/// Run jobs until none are left, and return the ones this thread took.
@@ -99,7 +109,7 @@ impl HolderJobs {
 		&self,
 		tag: u32,
 		data: u32,
-		targets: &FxIndexSet<u32>,
+		targets: &FxIndexSet<Container>,
 	) -> Vec<HolderPart> {
 		let mut v = VictimVisitor::new(tag, data);
 		v.list_targets = targets.clone();
@@ -111,24 +121,16 @@ impl HolderJobs {
 			};
 			// SAFETY: passed on from the caller; the job's range came from
 			// the table length the walk reported.
-			unsafe { run_job(job, &self.budget, &mut v) };
+			unsafe { run_job(job, self, &mut v) };
 			done.push((index, mem::take(&mut v.report)));
 		}
 	}
 }
 
-/// `count` cut into ranges of at most `cap`, `RANGES_PER_THREAD` per thread.
-fn ranges(count: usize, threads: usize, cap: usize) -> impl Iterator<Item = Range<usize>> {
-	let len = count.div_ceil(threads * RANGES_PER_THREAD).clamp(1, cap);
-	(0..count)
-		.step_by(len)
-		.map(move |start| start..(start + len).min(count))
-}
-
 /// # Safety
 ///
 /// Same as [`super::run`]. A range job's range must lie within its table.
-pub(super) unsafe fn run_job(job: &Job, budget: &TurfBudget, v: &mut VictimVisitor) {
+pub(super) unsafe fn run_job(job: &Job, jobs: &HolderJobs, v: &mut VictimVisitor) {
 	match job {
 		Job::Globals => walk::walk_globals(v),
 		Job::Instances(kind, ids) => {
@@ -139,13 +141,10 @@ pub(super) unsafe fn run_job(job: &Job, budget: &TurfBudget, v: &mut VictimVisit
 		Job::SuspendedProcs => walk::walk_suspended_procs(v),
 		Job::ClientWaits => walk::walk_client_waits(v),
 		Job::Turfs(buckets) => {
-			let stats = walk::walk_turf_range(buckets.clone(), budget, v);
+			let stats = walk::walk_turf_range(buckets.clone(), &jobs.budget, v);
 			v.table_done(HolderKind::Turf, &stats);
 		}
-		Job::Alists(ids) => {
-			let stats = walk::walk_alist_range(ids.clone(), v);
-			v.table_done(HolderKind::Alist, &stats);
-		}
+		Job::TurfVis(buckets) => walk::walk_turf_vis_range(buckets.clone(), &jobs.vis_budget, v),
 	}
 }
 

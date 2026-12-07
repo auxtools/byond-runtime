@@ -1008,7 +1008,8 @@ impl HeapVisitor for CensusVisitor {
 					value,
 				);
 			}
-			Site::AlistValue { alist_id, key } => {
+			Site::AlistValue { alist, key } => {
+				let alist_id = alist.id;
 				// Counted separately from `assoc_nodes`, which is keyed by list
 				// id and folded into `lists` - alists have their own id
 				// space, so sharing the map would credit alist 3's nodes to
@@ -1290,10 +1291,15 @@ mod tests {
 			live_objects: 5,
 			..Default::default()
 		});
+		let alist = walk::AlistRef {
+			id: 0,
+			length: 3,
+			ref_count: 1,
+		};
 		for _ in 0..3 {
 			v.visit_value(
 				Site::AlistValue {
-					alist_id: 0,
+					alist: &alist,
 					key: Value { tag: 6, data: 1 },
 				},
 				Value { tag: 0x2A, data: 0 },

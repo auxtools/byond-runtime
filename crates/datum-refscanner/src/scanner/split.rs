@@ -1,13 +1,14 @@
 //! The whole scan on one set of threads.
 //!
-//! The scan has two phases with the owner search between them: the list table,
-//! then every other pass, which needs the search's result. The same threads do
-//! both. Each helper walks list ranges, hands its parts over, and waits; the
-//! calling thread joins the list parts, runs the owner search, and wakes the
-//! helpers for the second phase.
+//! The scan has two phases with the owner search between them: the list and
+//! alist tables, then every other pass, which needs the search's result. The
+//! same threads do both. Each helper walks container ranges, hands its parts
+//! over, and waits; the calling thread joins the container parts, runs the
+//! owner search, and wakes the helpers for the second phase.
 
 use std::{
 	num::NonZero,
+	ops::Range,
 	panic,
 	sync::{OnceLock, mpsc},
 	thread,
@@ -19,14 +20,26 @@ use byond_heap::{debug_line, walk::TableStats};
 use super::{
 	VictimVisitor, expand_owners,
 	holder_pass::{HolderJobs, merge_holder_parts},
-	list_pass::{ListRanges, merge_list_parts},
+	list_pass::{ContainerJobs, merge_container_parts},
 	walk_holders_serial,
 };
 
 /// Equal id ranges are not equal work (the first of 16 list ranges took 20 ms
 /// against 10 to 12 for most others), so cut more ranges than threads and let
 /// whichever thread is free take the next one.
-pub(super) const RANGES_PER_THREAD: usize = 8;
+const RANGES_PER_THREAD: usize = 8;
+
+/// `count` cut into ranges of at most `cap`, `RANGES_PER_THREAD` per thread.
+pub(super) fn ranges(
+	count: usize,
+	threads: usize,
+	cap: usize,
+) -> impl Iterator<Item = Range<usize>> {
+	let len = count.div_ceil(threads * RANGES_PER_THREAD).clamp(1, cap);
+	(0..count)
+		.step_by(len)
+		.map(move |start| start..(start + len).min(count))
+}
 
 /// The most threads the split was measured with.
 const MAX_THREADS: usize = 16;
@@ -64,13 +77,13 @@ pub(super) unsafe fn scan(visitor: &mut VictimVisitor, threads: usize) {
 /// Same as [`scan`].
 pub(super) unsafe fn scan_with(visitor: &mut VictimVisitor, threads: usize, holders: HolderJobs) {
 	let t = Instant::now();
-	let lists = ListRanges::new(threads);
+	let containers = ContainerJobs::new(threads);
 	let (tag, data) = (visitor.leaked_tag, visitor.leaked_data);
 	let targets = OnceLock::new();
 	let (parts_tx, parts_rx) = mpsc::channel();
 	let helper = |go: mpsc::Receiver<()>, parts: mpsc::Sender<_>| {
 		// SAFETY: the caller keeps BYOND stopped until this thread is joined.
-		let _ = parts.send(unsafe { lists.drain(tag, data) });
+		let _ = parts.send(unsafe { containers.drain(tag, data) });
 		// Dropped before waiting, so the caller's read below ends even if a
 		// helper panics before sending.
 		drop(parts);
@@ -99,12 +112,12 @@ pub(super) unsafe fn scan_with(visitor: &mut VictimVisitor, threads: usize, hold
 		drop(parts_tx);
 		let started = helpers.len() + 1;
 
-		let mut list_parts = lists.drain(tag, data);
-		list_parts.extend(parts_rx.iter().flatten());
-		merge_list_parts(visitor, list_parts);
+		let mut container_parts = containers.drain(tag, data);
+		container_parts.extend(parts_rx.iter().flatten());
+		merge_container_parts(visitor, &containers.jobs, container_parts);
 		debug_line!(
-			"scan lists ({started} threads, {} ranges): {}ms",
-			lists.ranges(),
+			"scan lists and alists ({started} threads, {} ranges): {}ms",
+			containers.jobs.len(),
 			t.elapsed().as_millis()
 		);
 
@@ -125,10 +138,10 @@ pub(super) unsafe fn scan_with(visitor: &mut VictimVisitor, threads: usize, hold
 		);
 		(parts, started)
 	});
-	if holders.budget.cut() {
+	if holders.cut() {
 		// Which turf nodes went unwalked depended on thread timing, so the
 		// parts are not the serial scan's. Only happens within a few thousand
-		// nodes of the 4,194,304 cap.
+		// nodes of a table's 4,194,304 cap.
 		debug_line!("scan holders: turf budget ran out on {started} threads; walking again on one");
 		drop(holder_parts);
 		walk_holders_serial(visitor);

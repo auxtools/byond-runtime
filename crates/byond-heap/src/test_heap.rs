@@ -22,7 +22,8 @@ use std::sync::Once;
 use crate::{
 	globals,
 	raw_types::{
-		AssocNode, Datum, RawList, TurfVarNode, Value, ValueVector, VarArrayEntry, VarBlock,
+		AssocNode, CellTrackingNode, Datum, RawList, TurfVarNode, Value, ValueVector,
+		VarArrayEntry, VarBlock,
 	},
 	symbols::{Coverage, ScanUnit, Symbols},
 };
@@ -48,6 +49,7 @@ pub const TYPE_OBJ: u32 = 6;
 pub const VAR_HELD_REF: u32 = 100;
 pub const VAR_REAGENT_LIST: u32 = 101;
 pub const VAR_NAME: u32 = 102;
+pub const VAR_ALIST: u32 = 103;
 pub const GLOBAL_CLIENTS: u32 = 200;
 pub const GLOBAL_MEOW: u32 = 201;
 /// Source filename of the one sleeping proc frame.
@@ -103,13 +105,20 @@ fn list_value(id: u32) -> Value {
 	Value { tag: 15, data: id }
 }
 
+fn alist_value(id: u32) -> Value {
+	Value {
+		tag: 0x55,
+		data: id,
+	}
+}
+
 /// Build the datum table: 4 slots, one null hole, one mid-deletion.
 ///
 /// - slot 0: `/datum/reagents`, holds the victim in `held_ref` and list 1 in
 ///   `reagent_list`
 /// - slot 1: null (a free slot)
 /// - slot 2: mid-deletion, must be skipped entirely
-/// - slot 3: `/datum/controller/subsystem/machines`, holds list 0
+/// - slot 3: `/datum/controller/subsystem/machines`, holds list 0 and alist 2
 fn build_datum_table() -> (usize, usize) {
 	let d0 = leak(Datum {
 		type_id: TYPE_REAGENTS,
@@ -129,7 +138,10 @@ fn build_datum_table() -> (usize, usize) {
 	});
 	let d3 = leak(Datum {
 		type_id: TYPE_MACHINE,
-		var_block: var_block(vec![entry(VAR_NAME, list_value(0))]),
+		var_block: var_block(vec![
+			entry(VAR_NAME, list_value(0)),
+			entry(VAR_ALIST, alist_value(2)),
+		]),
 		flags: 0,
 		refcount: 1,
 	});
@@ -363,12 +375,55 @@ fn build_turf_table() -> (usize, usize) {
 	(leak(array) as usize, leak(mask) as usize)
 }
 
+/// Build the cell-tracking bucket array, sharing the turf table's mask (four
+/// buckets):
+///
+/// - bucket 0: empty
+/// - bucket 1: **a collision** - cell 25 with neither vector (the null-pointer
+///   case, which is every turf that never had one), then cell 21, whose
+///   `vis_contents` holds the victim and whose `vis_locs` holds an unrelated
+///   value. The victim sits on the *second* node, so a one-node budget drops it
+///   and a scan that does not notice reports less than the serial walk.
+/// - bucket 2: a bogus head pointer, which must be skipped rather than
+///   dereferenced
+/// - bucket 3: empty
+fn build_cell_tracking_table() -> usize {
+	let cell21 = leak(CellTrackingNode {
+		cell: 21,
+		next: std::ptr::null(),
+		obj_contents_head: 0xFFFF,
+		mob_contents_head: 0xFFFF,
+		attached_images: 0,
+		vis_contents: leak(value_vector(vec![VICTIM])),
+		vis_locs: leak(value_vector(vec![Value { tag: 0x2A, data: 9 }])),
+	});
+	let cell25 = leak(CellTrackingNode {
+		cell: 25,
+		next: cell21,
+		obj_contents_head: 0xFFFF,
+		mob_contents_head: 0xFFFF,
+		attached_images: 0,
+		vis_contents: std::ptr::null(),
+		vis_locs: std::ptr::null(),
+	});
+	let buckets: Vec<*const CellTrackingNode> = vec![
+		std::ptr::null(),
+		cell25,
+		0x1234 as *const CellTrackingNode,
+		std::ptr::null(),
+	];
+	leak(leak_slice(buckets)) as usize
+}
+
 /// Build the alist table. Three slots:
 ///
 /// - alist 0: a three-node BST, so traversal order can be compared against the
 ///   list path's (right, then node, then left)
 /// - alist 1: a free slot - a NULL pointer, which is what BYOND leaves behind
-/// - alist 2: one node whose value is list 0, the alist -> list owner edge
+/// - alist 2: two nodes, one whose value is list 0 (the alist -> list owner
+///   edge) and one whose value is alist 0 (the alist -> alist one). Datum 3
+///   holds alist 2, so the chain victim -> alist 0 -> alist 2 -> datum 3 is
+///   real.
 fn build_alist_table() -> (usize, usize) {
 	let left = leak(AssocNode {
 		key: Value { tag: 6, data: 910 },
@@ -388,11 +443,17 @@ fn build_alist_table() -> (usize, usize) {
 		left,
 		right,
 	});
+	let a2_right = leak(AssocNode {
+		key: Value { tag: 6, data: 914 },
+		value: alist_value(0),
+		left: std::ptr::null_mut(),
+		right: std::ptr::null_mut(),
+	});
 	let a2_root = leak(AssocNode {
 		key: Value { tag: 6, data: 913 },
 		value: list_value(0),
 		left: std::ptr::null_mut(),
-		right: std::ptr::null_mut(),
+		right: a2_right,
 	});
 	// Each live slot points at a separate malloc(8): +0 BST root, +4 refcount.
 	// Spelled as a struct rather than a `[u32; 2]` so the root stays a real
@@ -624,6 +685,9 @@ pub struct FakeHeap {
 	pub alist_slots: usize,
 	/// Alist slots with a non-null record; the free slot is excluded.
 	pub live_alists: usize,
+	/// Cell-tracking nodes the turf vis walk reaches; the bogus bucket head
+	/// contributes none.
+	pub turf_vis_nodes: usize,
 	/// Sleeping proc frames actually walked - the decoy below `front` and the
 	/// null slot above it are not among them.
 	pub suspended_procs: usize,
@@ -640,6 +704,7 @@ const SHAPE: FakeHeap = FakeHeap {
 	turf_walked_varblocks: 2,
 	alist_slots: 3,
 	live_alists: 2,
+	turf_vis_nodes: 2,
 	suspended_procs: 1,
 };
 
@@ -656,12 +721,13 @@ pub fn heap() -> FakeHeap {
 		let (area_ptr, area_count) = build_area_table();
 		let (list_ptr, list_count) = build_list_table();
 		let (turf_ptr, turf_mask) = build_turf_table();
+		let cell_tracking_ptr = build_cell_tracking_table();
 		let (alist_ptr, alist_count) = build_alist_table();
 		let (global_values, variable_names, global_count) = build_globals();
 		let (suspended_front, suspended_back, suspended_buffer) = build_suspended_procs();
 		let (client_wait_table, client_wait_table_count) = build_client_waits();
 
-		let mut coverage = [Coverage::Unavailable; 18];
+		let mut coverage = [Coverage::Unavailable; 19];
 		for unit in [
 			ScanUnit::Datum,
 			ScanUnit::AtomA,
@@ -669,6 +735,7 @@ pub fn heap() -> FakeHeap {
 			ScanUnit::List,
 			ScanUnit::GlobalVars,
 			ScanUnit::Turf,
+			ScanUnit::TurfVis,
 			ScanUnit::Alist,
 			ScanUnit::Suspended,
 			ScanUnit::ClientWait,
@@ -720,6 +787,7 @@ pub fn heap() -> FakeHeap {
 			procdefs_len: 0,
 			turf_var_table: turf_ptr,
 			cell_hash_bucket_mask: turf_mask,
+			cell_image_tracking_buckets: cell_tracking_ptr,
 			alist_table_ptr: alist_ptr,
 			alist_table_count: alist_count,
 			client_wait_table,

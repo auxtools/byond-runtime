@@ -6,13 +6,15 @@ use crate::resolve::ResolvedRow;
 ///
 /// datum/atom/global lines:
 ///   holder_kind=datum holder_id=N typepath=/foo/bar var_name=held_ref
-/// list element lines:
+/// list and alist entry lines:
 ///   holder_kind=list list_id=N index=M length=L ref_count=R
-/// list owner lines:
+///   holder_kind=alist_value alist_id=N length=L ref_count=R
+/// owner lines, ending in `list_id=L` or `alist_id=L` for what they hold:
 ///   list_owner holder_kind=datum holder_id=N typepath=/foo/bar
 ///   var_name=held_list list_id=L
 ///   list_owner holder_kind=list holder_id=N index=M list_id=L
-///   list_owner holder_kind=list holder_id=N assoc_value key=... list_id=L
+///   list_owner holder_kind=alist holder_id=N assoc_value key=... alist_id=L
+///   list_owner holder_kind=alist holder_id=N key list_id=L
 /// suspended proc lines:
 ///   holder_kind=suspended_proc proc_id=N proc_name=/proc/foo filename=a.dm
 ///   line=L field=src
@@ -86,11 +88,17 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 					 folded_vector_rows={folded_vector_rows}"
 				);
 			}
-			ResolvedRow::AlistKey {
-				holder_kind: _,
+			ResolvedRow::AlistEntry {
+				holder_kind,
 				alist_id,
+				length,
+				ref_count,
 			} => {
-				let _ = writeln!(out, "holder_kind=alist_key alist_id={alist_id}");
+				let _ = writeln!(
+					out,
+					"holder_kind={holder_kind} alist_id={alist_id} length={length} \
+					 ref_count={ref_count}"
+				);
 			}
 			ResolvedRow::ListOwnerVar {
 				holder_kind: _,
@@ -98,27 +106,27 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 				holder_id,
 				typepath,
 				var_name,
-				list_id,
+				held,
 			} => match typepath {
 				Some(tp) => {
 					let _ = writeln!(
 						out,
-						"list_owner holder_kind={} holder_id={} typepath={} var_name={} list_id={}",
+						"list_owner holder_kind={} holder_id={} typepath={} var_name={} {}",
 						owner_kind.as_str(),
 						holder_id,
 						tp,
 						var_name,
-						list_id
+						held
 					);
 				}
 				None => {
 					let _ = writeln!(
 						out,
-						"list_owner holder_kind={} holder_id={} var_name={} list_id={}",
+						"list_owner holder_kind={} holder_id={} var_name={} {}",
 						owner_kind.as_str(),
 						holder_id,
 						var_name,
-						list_id
+						held
 					);
 				}
 			},
@@ -127,23 +135,22 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 				owner_kind: _,
 				holder_id,
 				index,
-				list_id,
+				held,
 			} => {
 				let _ = writeln!(
 					out,
-					"list_owner holder_kind=list holder_id={holder_id} index={index} \
-					 list_id={list_id}"
+					"list_owner holder_kind=list holder_id={holder_id} index={index} {held}"
 				);
 			}
 			ResolvedRow::ListOwnerAssoc {
 				holder_kind: _,
-				owner_kind: _,
+				owner_kind,
 				holder_id,
 				slot: _,
 				key,
 				key_tag,
 				key_data,
-				list_id,
+				held,
 			} => {
 				let key_str = match key {
 					Some(k) => format!(r#""{k}""#),
@@ -151,8 +158,20 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 				};
 				let _ = writeln!(
 					out,
-					"list_owner holder_kind=list holder_id={holder_id} assoc_value key={key_str} \
-					 list_id={list_id}"
+					"list_owner holder_kind={owner_kind} holder_id={holder_id} assoc_value \
+					 key={key_str} {held}"
+				);
+			}
+			ResolvedRow::ListOwnerAlistKey {
+				holder_kind: _,
+				owner_kind: _,
+				holder_id,
+				slot: _,
+				held,
+			} => {
+				let _ = writeln!(
+					out,
+					"list_owner holder_kind=alist holder_id={holder_id} key {held}"
 				);
 			}
 			ResolvedRow::SuspendedProc {
@@ -189,14 +208,14 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 				line,
 				field,
 				index,
-				list_id,
+				held,
 			} => match index {
 				Some(idx) => {
 					let _ = writeln!(
 						out,
 						"holder_kind=suspended_proc_list_owner proc_id={proc_id} \
 						 proc_name={proc_name} filename={filename} line={line} field={} \
-						 index={idx} list_id={list_id}",
+						 index={idx} {held}",
 						field.as_str()
 					);
 				}
@@ -204,8 +223,7 @@ pub fn format_text(rows: &[ResolvedRow]) -> String {
 					let _ = writeln!(
 						out,
 						"holder_kind=suspended_proc_list_owner proc_id={proc_id} \
-						 proc_name={proc_name} filename={filename} line={line} field={} \
-						 list_id={list_id}",
+						 proc_name={proc_name} filename={filename} line={line} field={} {held}",
 						field.as_str()
 					);
 				}
@@ -227,7 +245,7 @@ pub fn format_json(rows: &[ResolvedRow]) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::scanner::{HolderKind, ProcField};
+	use crate::scanner::{Container, HolderKind, ProcField};
 	use serde_json::Value;
 
 	fn sample_rows() -> Vec<ResolvedRow> {
@@ -263,14 +281,14 @@ mod tests {
 				holder_id: 42,
 				typepath: Some("/datum/reagents".into()),
 				var_name: "reagent_list".into(),
-				list_id: 88,
+				held: Container::List(88),
 			},
 			ResolvedRow::ListOwnerVector {
 				holder_kind: "list_owner",
 				owner_kind: "list",
 				holder_id: 88,
 				index: 0,
-				list_id: 90,
+				held: Container::List(90),
 			},
 			ResolvedRow::ListOwnerAssoc {
 				holder_kind: "list_owner",
@@ -280,7 +298,7 @@ mod tests {
 				key: Some("roomnumber".into()),
 				key_tag: 6,
 				key_data: 123,
-				list_id: 91,
+				held: Container::List(91),
 			},
 			ResolvedRow::ListOwnerAssoc {
 				holder_kind: "list_owner",
@@ -290,7 +308,7 @@ mod tests {
 				key: None,
 				key_tag: 2,
 				key_data: 456,
-				list_id: 92,
+				held: Container::List(92),
 			},
 			ResolvedRow::SuspendedProc {
 				holder_kind: "suspended_proc",
@@ -320,9 +338,11 @@ mod tests {
 				ref_count: 3,
 				folded_vector_rows: 2,
 			},
-			ResolvedRow::AlistKey {
+			ResolvedRow::AlistEntry {
 				holder_kind: "alist_key",
 				alist_id: 7,
+				length: 2,
+				ref_count: 1,
 			},
 			ResolvedRow::SuspendedProcListOwner {
 				holder_kind: "suspended_proc_list_owner",
@@ -332,7 +352,7 @@ mod tests {
 				line: 3,
 				field: ProcField::Local,
 				index: Some(2),
-				list_id: 88,
+				held: Container::List(88),
 			},
 			ResolvedRow::SuspendedProcListOwner {
 				holder_kind: "suspended_proc_list_owner",
@@ -342,7 +362,38 @@ mod tests {
 				line: 12,
 				field: ProcField::Src,
 				index: None,
-				list_id: 91,
+				held: Container::Alist(9),
+			},
+			ResolvedRow::AlistEntry {
+				holder_kind: "alist_value",
+				alist_id: 9,
+				length: 4,
+				ref_count: 2,
+			},
+			ResolvedRow::ListOwnerVar {
+				holder_kind: "list_owner",
+				owner_kind: HolderKind::GlobalVar,
+				holder_id: 3,
+				typepath: None,
+				var_name: "GLOB.cache".into(),
+				held: Container::Alist(9),
+			},
+			ResolvedRow::ListOwnerAssoc {
+				holder_kind: "list_owner",
+				owner_kind: "alist",
+				holder_id: 9,
+				slot: "assoc_value",
+				key: Some("roomnumber".into()),
+				key_tag: 6,
+				key_data: 123,
+				held: Container::List(88),
+			},
+			ResolvedRow::ListOwnerAlistKey {
+				holder_kind: "list_owner",
+				owner_kind: "alist",
+				holder_id: 9,
+				slot: "key",
+				held: Container::Alist(7),
 			},
 		]
 	}
@@ -368,11 +419,16 @@ mod tests {
 				"holder_kind=suspended_proc proc_id=6 proc_name=/proc/bar filename=bar.dm ",
 				"line=3 field=arg index=2\n",
 				"holder_kind=list_key list_id=93 length=5 ref_count=3 folded_vector_rows=2\n",
-				"holder_kind=alist_key alist_id=7\n",
+				"holder_kind=alist_key alist_id=7 length=2 ref_count=1\n",
 				"holder_kind=suspended_proc_list_owner proc_id=6 proc_name=/proc/bar ",
 				"filename=bar.dm line=3 field=local index=2 list_id=88\n",
 				"holder_kind=suspended_proc_list_owner proc_id=5 proc_name=/proc/foo ",
-				"filename=foo.dm line=12 field=src list_id=91\n",
+				"filename=foo.dm line=12 field=src alist_id=9\n",
+				"holder_kind=alist_value alist_id=9 length=4 ref_count=2\n",
+				"list_owner holder_kind=global_var holder_id=3 var_name=GLOB.cache alist_id=9\n",
+				"list_owner holder_kind=alist holder_id=9 assoc_value key=\"roomnumber\" ",
+				"list_id=88\n",
+				"list_owner holder_kind=alist holder_id=9 key alist_id=7\n",
 			)
 		);
 	}
@@ -445,6 +501,8 @@ mod tests {
 
 		assert_eq!(arr[11]["holder_kind"], "alist_key");
 		assert_eq!(arr[11]["alist_id"], 7);
+		assert_eq!(arr[11]["length"], 2);
+		assert_eq!(arr[11]["ref_count"], 1);
 		assert!(
 			arr[11].get("list_id").is_none(),
 			"an alist id is not a list id - the shim must not be able to confuse them"
@@ -465,7 +523,31 @@ mod tests {
 			arr[13].get("index").is_none(),
 			"a field with no index must omit it, not send u32::MAX"
 		);
-		assert_eq!(arr[13]["list_id"], 91);
+		// Every row that names a held container carries exactly one of the two
+		// keys, so the shim can never read alist 9 as list 9.
+		assert_eq!(arr[13]["alist_id"], 9);
+		assert!(arr[13].get("list_id").is_none());
+
+		assert_eq!(arr[14]["holder_kind"], "alist_value");
+		assert_eq!(arr[14]["alist_id"], 9);
+		assert_eq!(arr[14]["length"], 4);
+		assert_eq!(arr[14]["ref_count"], 2);
+
+		assert_eq!(arr[15]["holder_kind"], "list_owner");
+		assert_eq!(arr[15]["owner_kind"], "global_var");
+		assert_eq!(arr[15]["alist_id"], 9);
+		assert!(arr[15].get("list_id").is_none());
+
+		assert_eq!(arr[16]["owner_kind"], "alist");
+		assert_eq!(arr[16]["holder_id"], 9);
+		assert_eq!(arr[16]["slot"], "assoc_value");
+		assert_eq!(arr[16]["key"], "roomnumber");
+		assert_eq!(arr[16]["list_id"], 88);
+		assert!(arr[16].get("alist_id").is_none());
+
+		assert_eq!(arr[17]["owner_kind"], "alist");
+		assert_eq!(arr[17]["slot"], "key");
+		assert_eq!(arr[17]["alist_id"], 7);
 	}
 
 	#[test]

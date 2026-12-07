@@ -373,6 +373,21 @@ pub const CENSUS_CATALOG: &[Recipe] = &[
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
 	},
 	Recipe {
+		name: "cell_image_tracking_buckets",
+		versions: CENSUS_RANGE,
+		// map_changes_mark_cell: after inserting the cell it looks the cell's
+		// node up inline. Operands are map_cell_count=0,
+		// image_tracking_cell_flags=1, cell_hash_bucket_mask=2, buckets=3
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"55 8B EC 57 8B 7D 08 B9 ?? ?? ?? ?? 57 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? \
+			 E8 ?? ?? ?? ?? 3B 3D ?? ?? ?? ?? 73 ?? A1 ?? ?? ?? ?? 80 3C 38 00 74 ?? 0F B7 0D ?? \
+			 ?? ?? ?? 56 8B 35",
+		),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(3)),
+	},
+	Recipe {
 		name: "client_screen_offset",
 		versions: RECORDER_RANGE,
 		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CLIENT_SCREEN_FLAG_SIG),
@@ -2535,21 +2550,6 @@ pub const RECORDER_CATALOG: &[Recipe] = &[
 		anchor: Anchor::Signature(SignatureTreatment::NoOffset, MAP_CHANGES_CONSUME_SIG),
 		hops: &[],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
-	},
-	Recipe {
-		name: "cell_image_tracking_buckets",
-		versions: RECORDER_RANGE,
-		// map_changes_mark_cell: after inserting the cell it looks the cell's
-		// node up inline. Operands are map_cell_count=0,
-		// image_tracking_cell_flags=1, cell_hash_bucket_mask=2, buckets=3
-		anchor: Anchor::Signature(
-			SignatureTreatment::NoOffset,
-			"55 8B EC 57 8B 7D 08 B9 ?? ?? ?? ?? 57 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? \
-			 E8 ?? ?? ?? ?? 3B 3D ?? ?? ?? ?? 73 ?? A1 ?? ?? ?? ?? 80 3C 38 00 74 ?? 0F B7 0D ?? \
-			 ?? ?? ?? 56 8B 35",
-		),
-		hops: &[],
-		extract: Extract::AbsMem(OperandSelect::NthAbsMem(3)),
 	},
 ];
 

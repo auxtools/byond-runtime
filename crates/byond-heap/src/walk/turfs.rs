@@ -34,7 +34,7 @@ const MAX_SANE_TURF_BUCKETS: usize = 1 << 22;
 /// Per-chain cap. **This is the cycle bound**: a `next` pointer that loops back
 /// terminates here rather than spinning, so no visited-set is needed. A real
 /// bucket holding 65k colliding turfs would mean the hash is broken anyway.
-const MAX_TURF_CHAIN_LEN: u32 = 1 << 16;
+pub(super) const MAX_TURF_CHAIN_LEN: u32 = 1 << 16;
 
 /// Total node budget across all buckets, so a table full of cyclic chains
 /// cannot run `MAX_TURF_CHAIN_LEN * bucket_count` times.
@@ -78,6 +78,15 @@ pub unsafe fn turf_bucket_count() -> Option<usize> {
 	if !globals::turf_available() || (*globals::turf_var_table()).is_null() {
 		return None;
 	}
+	bucket_count_from_mask()
+}
+
+/// The bucket count both per-cell hash tables share.
+///
+/// # Safety
+///
+/// `cell_hash_bucket_mask` must have resolved.
+pub(super) unsafe fn bucket_count_from_mask() -> Option<usize> {
 	// The array length is `mask + 1` by construction: BYOND stores the mask,
 	// increments the same register, stores that as the count, then shifts it
 	// into the malloc size. Reading the mask rather than the count is
@@ -145,18 +154,18 @@ impl Default for TurfBudget {
 
 /// Nodes one range has taken from a [`TurfBudget`] and not used yet; the
 /// unused ones go back on drop.
-struct NodeClaim<'a> {
+pub(super) struct NodeClaim<'a> {
 	budget: &'a TurfBudget,
 	held: u32,
 }
 
 impl<'a> NodeClaim<'a> {
-	fn new(budget: &'a TurfBudget) -> Self {
+	pub(super) fn new(budget: &'a TurfBudget) -> Self {
 		Self { budget, held: 0 }
 	}
 
 	/// Take one node, or set the budget's `cut` flag and say no.
-	fn take_one(&mut self) -> bool {
+	pub(super) fn take_one(&mut self) -> bool {
 		if self.held == 0 {
 			self.held = self.budget.claim(CLAIM_CHUNK);
 			if self.held == 0 {

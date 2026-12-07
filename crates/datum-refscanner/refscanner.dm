@@ -76,20 +76,26 @@
 			var/extra = folded > 1 ? " in [folded] element slots" : ""
 			return "\[list_key\]   list #[entry["list_id"]] \[key[extra]\] (len=[entry["length"]], refs=[entry["ref_count"]])"
 
+		if("alist_value")
+			return "\[alist_value\] alist #[entry["alist_id"]] (value) (len=[entry["length"]], refs=[entry["ref_count"]])"
+
 		if("alist_key")
-			return "\[alist_key\]  alist #[entry["alist_id"]] \[key\]"
+			return "\[alist_key\]  alist #[entry["alist_id"]] \[key\] (len=[entry["length"]], refs=[entry["ref_count"]])"
 
 		if("list_owner")
 			var/owner_desc
-			if(entry["owner_kind"] == "list")
+			var/owner_kind = entry["owner_kind"]
+			if(owner_kind == "list" || owner_kind == "alist")
 				if(entry["slot"] == "assoc_value")
 					var/key_part = entry["key"] ? " key \"[entry["key"]]\"" : ""
-					owner_desc = "list #[entry["holder_id"]] \[assoc value[key_part]\]"
+					owner_desc = "[owner_kind] #[entry["holder_id"]] \[assoc value[key_part]\]"
+				else if(entry["slot"] == "key")
+					owner_desc = "alist #[entry["holder_id"]] \[key\]"
 				else
 					owner_desc = "list #[entry["holder_id"]] \[index [entry["index"]]\]"
 			else
-				owner_desc = _refscanner_fmt_holder(entry["owner_kind"], entry["holder_id"], entry["typepath"], entry["var_name"])
-			return "\[list_owner\] [owner_desc] -> list #[entry["list_id"]]"
+				owner_desc = _refscanner_fmt_holder(owner_kind, entry["holder_id"], entry["typepath"], entry["var_name"])
+			return "\[list_owner\] [owner_desc] -> [_refscanner_fmt_held(entry)]"
 
 		if("suspended_proc", "suspended_proc_list_owner")
 			var/proc_name = entry["proc_name"] || "?proc"
@@ -97,10 +103,17 @@
 			var/slot = isnull(entry["index"]) ? ".[entry["field"]]" : "[entry["field"]]#[entry["index"]]"
 			if(kind == "suspended_proc")
 				return "\[suspended_proc\] [proc_name] [slot] @ [loc]"
-			return "\[susp_owner\] [proc_name] [slot] @ [loc] -> list #[entry["list_id"]]"
+			return "\[susp_owner\] [proc_name] [slot] @ [loc] -> [_refscanner_fmt_held(entry)]"
 
 		else
 			return "\[finding\]    [_refscanner_fmt_holder(kind, entry["holder_id"], entry["typepath"], entry["var_name"])]"
+
+// An owner row carries exactly one of list_id and alist_id: the two number
+// separately, so list #7 and alist #7 are different containers.
+/proc/_refscanner_fmt_held(list/entry)
+	if(!isnull(entry["alist_id"]))
+		return "alist #[entry["alist_id"]]"
+	return "list #[entry["list_id"]]"
 
 /proc/_refscanner_fmt_holder(kind, holder_id, typepath, var_name)
 	var/static/list/prefixes = list(

@@ -58,8 +58,10 @@ The byondcore/libbyond addresses below are **resolved at runtime** by the
 - **Scanned with the census set (Windows and Linux 516.1659..=1689)**:
   `client_wait_table` and its count, both read off the client-wait half of
   `count_running_proc_instances`, with the wait registration's prologue as a
-  second, independent match. Like the turf and alist tables, these have no
-  pinned fallback: they resolve by scan or not at all.
+  second, independent match, and `cell_image_tracking_buckets` (the turf
+  `vis_contents` table, unit `turf_vis`), read off `map_changes_mark_cell`. Like
+  the turf and alist tables, these have no pinned fallback: they resolve by scan
+  or not at all.
 - **Pinned-build fallback** (used only when the running build == 1687 on both
   platforms, logged via `refscanner_get_debug`). Both catalogs are complete
   on their ranges - Windows 1669..=1689 and Linux 1659..=1689 - so nothing
@@ -116,18 +118,27 @@ The scanner covers:
 - atom table A VarBlocks: table `atom_a_table_ptr`, count `atom_a_table_count`, VarBlock at `object + 48`
 - atom table B VarBlocks: table `atom_b_table_ptr`, count `atom_b_table_count`, VarBlock at `object + 48`
 - area VarBlocks (`area + 40`) and image VarBlocks (`image + 8`)
-- **`vis_contents` and `vis_locs`** of objs, mobs and images. These hold
+- **`vis_contents` and `vis_locs`** of objs, mobs, images and turfs. These hold
   refcounted values in a plain value array that has no list id, so they report
-  under the atom's own holder kind with `vis_contents`/`vis_locs` as the var
-  name.
-- client fixed slots (`mob`, the two channel slots, `world`) and client VarBlocks
+  under the holder's own kind with `vis_contents`/`vis_locs` as the var name. A
+  turf keeps its pair in its cell-tracking node, which hangs off a second
+  per-cell hash table (`cell_image_tracking_buckets`), so a turf row looks like
+  `turf #14732.vis_contents`. `vis_locs` is a backlink: adding to `vis_contents`
+  takes a reference only on the member.
+- client fixed slots and client VarBlocks. The fixed slots report as `mob`,
+  `eye`, `virtual_eye` and `statobj`. `virtual_eye` is where the view is
+  centered and often holds the same object as `eye`, so one eye object can show
+  up in both rows. The recipes above find the
+  middle three as `slot_a`, `slot_b` and `world`.
 - **`client.screen` and `client.images`** of every client. They are their own
   container inside the client struct, not list-table lists,
   so a victim held only there used to read "no refs found". Findings report as
   `client #N` with var name `screen` or `images`, and record no near-misses.
   The offsets come from the `client_screen_offset` and `client_images_offset`
   recipes (1659..=1689).
-- turf VarBlocks and `/alist` entries - see "Turf vars and alists" below
+- turf VarBlocks - see "Turf vars and alists" below
+- **alist entries**, values and keys, walked like list entries - see "Turf
+  vars and alists" below
 - parked proc frames - see "Sleeping and waiting procs" below
 - **list vector elements**: table `list_table_ptr`, count `list_table_count`, `RawList.vector_part`
   (dense `Value[length]` array) at `list + 0`, `length` at `list + 12`. Covers plain
@@ -157,16 +168,22 @@ a plain 16-byte `VarArrayEntry` row and `sub_2184B0` calls `inc_ref_count`
 writing it - so if they were skipped, a victim held **only** in a turf var or
 an alist was reported as having no remaining references when it did.
 
-`hook.rs` resolves with `ExtraCatalog::Census`, which costs four extra
-whole-image signature scans once at hook install, and the scan walks turfs and
-alists after the list-owner BFS has filled `list_targets`, joining their
-results last. Findings surface as the `turf` and `alist` holder kinds;
-`refscanner.dm` renders both through its catch-all arm.
+`hook.rs` resolves with `ExtraCatalog::Census`, which costs five extra
+whole-image signature scans once at hook install. Turfs are walked after the
+owner search has filled `list_targets`, and report as the `turf` holder kind
+through `refscanner.dm`'s catch-all arm. Turf findings carry the map cell as
+their holder id and no typepath (`turf #14732.my_var`), because a turf's type
+lives on the map cell record rather than on the tracking node.
 
-Turf findings carry the map cell as their holder id and no typepath
-(`turf #14732.my_var`), because a turf's type lives on the map cell record
-rather than on the tracking node. Alist findings carry no var name at all -
-an alist entry is keyed, not named - so they render as a bare `alist #7`.
+**Alists are walked alongside lists**, before the owner search, and are its
+peers: an alist that holds the victim, or holds a leaking list or alist,
+leaks too, and whatever holds *it* - a var, a list, another alist, a sleeping
+proc - is reported as an owner, at any depth. Alists have their own id space
+(alist #7 and list #7 are unrelated), so every row names a container with
+exactly one of `list_id` or `alist_id`. A direct hit reports as `alist_value`
+or `alist_key`, with the alist's `length` and `ref_count`, the alist twins of
+`list_assoc_value` and `list_key`. Alist entries record no near-misses, the same
+as list entries.
 
 ### Assoc keys
 
@@ -175,7 +192,8 @@ differently.
 
 An **alist key is an owning reference with no other home** - an alist has no
 vector part, so the BST node's `+0` is the only copy, and the `/alist`
-destructor releases it. It reports as `alist_key`. A scan that skipped it would report a
+destructor releases it. It reports as `alist_key`, and an alist key holding a
+leaking container is an owner row with `slot` `key`. A scan that skipped it would report a
 datum held *solely* as an alist key as having no remaining references.
 
 A **list key is found by the vector pass** - a `/list` keeps its keys in
@@ -231,11 +249,8 @@ victim held only there reads as "no refs found" before the delete.
   calls still on the stack (a built-in proc's arguments, a `Move()` in
   progress), never a parked proc.
 
-Two narrower gaps, where the victim is still reported:
+One narrower gap, where the victim is still reported:
 
-- **Alists are one hop only.** An alist holding the victim, or holding a
-  leaking list, is reported. A list or var holding *that alist* is not: the
-  owner BFS walks `list_table_ptr` ids, and alist ids are a separate id space.
 - `byond-memprofile` does not count alist keys as owners, so it
   under-attributes retained bytes for a datum held only that way. Same blind
   spot, different crate.
@@ -249,14 +264,18 @@ scan cannot see it either, because it walks the same tables.
 
 ## List-Owner Resolution
 
-While scanning list contents for the victim, the scanner also records list-to-list edges
-from vector slots and associative values. It then expands owner lists from that prebuilt
-edge list instead of rescanning the full list table once per BFS hop.
+While scanning list and alist contents for the victim, the scanner also records
+container-to-container edges from list elements, assoc values and alist keys. It
+then expands owners from that prebuilt edge list instead of rescanning both tables
+once per BFS hop. A container that holds the victim itself and also holds another
+leaking container still gets its owner row for the second one.
 
-After finding the transitive set of lists that hold the victim, the scanner scans
-VarBlocks and global values looking for `tag=15` (list) Values that point at one of
-those lists. These appear as `list_owner` findings and let you immediately see which
-datum variable or global holds the offending list.
+After finding the transitive set of lists and alists that hold the victim, the
+scanner scans VarBlocks, global values, client slots, vis vectors and parked proc
+frames for `tag=15` (list) and `tag=0x55` (alist) Values that point at one of them.
+These appear as `list_owner` findings and let you immediately see which datum
+variable or global holds the offending container. The row's `list_id` or
+`alist_id` says which one it holds.
 
 A parked proc's frame gets the same treatment, under its own
 `suspended_proc_list_owner` kind rather than `list_owner`: the row keeps the proc
@@ -305,11 +324,14 @@ pregame (516.1687, measured 2026-12-06) one scan read:
 - 1,019,738 obj vars
 - 55,867 global slots
 
-It took 27 to 34 ms on Windows and 36 to 40 ms on Linux, on up to 16 threads.
-The list table is cut into id ranges and walked first (14 to 28 ms); after the
-owner search, every other pass runs as one queue of jobs, with the datum, atom,
-turf and alist tables cut into ranges (11 to 15 ms). The results are joined in the
-order one thread would have found them, so the report is the same either way.
+It took 27 to 34 ms on Windows and 36 to 40 ms on Linux, on up to 16 threads,
+measured before alists joined the first pass and the turf `vis_contents` table
+was added; not re-measured since. The list and alist tables are cut into id
+ranges and walked first (lists alone took 14 to 28 ms); after the owner search,
+every other pass runs as one queue of jobs, with the datum, atom and both turf
+tables cut into ranges (11 to 15 ms before the second turf table). The results
+are joined in the order one thread would have found them, so the report is the
+same either way.
 The hook can scan twice for one delete, so do not leave the scanner armed or
 run it for unrelated hard deletes.
 
@@ -331,6 +353,9 @@ list_owner holder_kind=global_var holder_id=1253 var_name=GLOB.held_list list_id
 list_owner holder_kind=list holder_id=99 index=2 list_id=42
 list_owner holder_kind=list holder_id=100 assoc_value key="roomnumber" list_id=99
 holder_kind=suspended_proc_list_owner proc_id=812 proc_name=/proc/do_the_thing filename=code/foo.dm line=41 field=arg index=2 list_id=42
+holder_kind=alist_value alist_id=7 length=2 ref_count=1
+list_owner holder_kind=alist holder_id=7 assoc_value key="k" list_id=42
+list_owner holder_kind=datum holder_id=66064 typepath=/datum/refholder var_name=held_alist alist_id=7
 ```
 
 JSON output:
@@ -342,7 +367,10 @@ JSON output:
   {"holder_kind":"list_owner","owner_kind":"global_var","holder_id":1253,"var_name":"GLOB.held_list","list_id":42},
   {"holder_kind":"list_owner","owner_kind":"list","holder_id":99,"index":2,"list_id":42},
   {"holder_kind":"list_owner","owner_kind":"list","holder_id":100,"slot":"assoc_value","key":"roomnumber","key_tag":6,"key_data":456,"list_id":99},
-  {"holder_kind":"suspended_proc_list_owner","proc_id":812,"proc_name":"/proc/do_the_thing","filename":"code/foo.dm","line":41,"field":"arg","index":2,"list_id":42}
+  {"holder_kind":"suspended_proc_list_owner","proc_id":812,"proc_name":"/proc/do_the_thing","filename":"code/foo.dm","line":41,"field":"arg","index":2,"list_id":42},
+  {"holder_kind":"alist_value","alist_id":7,"length":2,"ref_count":1},
+  {"holder_kind":"list_owner","owner_kind":"alist","holder_id":7,"slot":"assoc_value","key":"k","key_tag":6,"key_data":321,"list_id":42},
+  {"holder_kind":"list_owner","owner_kind":"datum","holder_id":66064,"typepath":"/datum/refholder","var_name":"held_alist","alist_id":7}
 ]
 ```
 
@@ -362,9 +390,12 @@ line and replaces the whole list; an empty list clears it. A bad line returns
 | `/proc/foo` (a path with a `proc` or `verb` part) | every slot of a sleeping or waiting frame of that proc |
 | `/proc/foo.local` | only that slot kind of those frames: one of `src`, `usr`, `dot`, `arg`, `local`, `loop`, `outer_loop`, `stack`, `cache`, `cache_key`, `wait_value`, `wait_owner` |
 
-A list is hidden only when every holder of it is ignored. A list that an
-ignored holder shares with a real one keeps its finding, so a rule cannot hide a
-real leak that happens to share a list with known noise.
+A list or alist is hidden only when an ignored holder reaches it and nothing
+else does, following the owner chain down through lists and alists. One that an
+ignored holder shares with a real one keeps its finding, and so does everything
+inside it, so a rule cannot hide a real leak that happens to share a container
+with known noise: an ignored global and a sleeping proc both holding list A,
+with A holding list L, keeps L.
 
 The always-on rule is SSgarbage: `/datum/controller/subsystem/garbage` is
 ignored with no setup, because its queue holds every victim. Its rows are not
@@ -392,8 +423,11 @@ Limits:
 `test/` is a live-BYOND fixture, modeled on dmeow's harness: it builds
 the cdylib, compiles the real `refscanner.dm` shim with `dm.exe`, and runs
 leak scenarios under a real DreamDaemon. Scenarios cover datum, obj, mob and
-global vars, turf vars, list elements, nested list owners, list assoc values,
-list keys, alist keys, and a sleeping proc holding the victim through each of:
+global vars, turf vars, a turf's `vis_contents` (through `scan_now`), list
+elements, nested list owners, list assoc values, list keys, alist keys and
+values, owner chains through alists in both directions (a var or list holding
+an alist, an alist holding a list or alist, a list as an alist key, a sleeping
+proc's local holding an alist), and a sleeping proc holding the victim through each of:
 a local, a list in a local, an argument, a callee's argument, a loop copy, an
 outer loop copy, the operand stack and the expression cache. One more parks a
 proc on `shell()` so it lands in the client-wait table. `refscanner_scan_now`
@@ -404,16 +438,19 @@ sleeping proc holding the victim as an argument and in a list.
 `cache_key`, `wait_value` and `wait_owner` are covered by the fake-heap unit
 tests only.
 
-No live scenario covers area vars, image vars, alist values, `vis_contents` or
-`vis_locs`; unit tests over a fake heap, here and in `byond-heap`, are their
-only check.
+No live scenario covers area vars, image vars, a turf's `vis_locs`, or the
+`vis_contents` and `vis_locs` of objs, mobs and images; unit tests over a fake
+heap, here and in `byond-heap`, are their only check.
 Clients have neither: a headless DreamDaemon has no connected client to hang
 one on. `client.screen` and `client.images` were checked by hand instead, with
 a throwaway world and a hidden client from `seeker-ctl` on 516.1687, Windows
 and Linux: `scan_now` on an obj in `client.screen` and an image in
 `client.images` reported `client #0` with var `screen` and `images`, and an obj
 held by nothing reported nothing. A scanner built without the walk reported
-nothing for the first two.
+nothing for the first two. The same setup on 516.1687 Windows checked the
+fixed slots: an obj held only by `client.eye` reported `eye` and
+`virtual_eye`, one held only by `client.statobj` reported `statobj`, and an obj
+held by nothing was freed before the scan.
 
 ```bash
 pwsh -NoProfile -File run_tests.ps1

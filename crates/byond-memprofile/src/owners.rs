@@ -546,9 +546,9 @@ pub fn var_name(var_name_id: u32, resolver: &impl Resolver) -> String {
 fn client_slot_name(slot: u32) -> &'static str {
 	match slot {
 		byond_heap::walk::CLIENT_SLOT_MOB => "mob",
-		byond_heap::walk::CLIENT_SLOT_A => "slot_a",
-		byond_heap::walk::CLIENT_SLOT_B => "slot_b",
-		byond_heap::walk::CLIENT_SLOT_WORLD => "world",
+		byond_heap::walk::CLIENT_SLOT_EYE => "eye",
+		byond_heap::walk::CLIENT_SLOT_VIRTUAL_EYE => "virtual_eye",
+		byond_heap::walk::CLIENT_SLOT_STATOBJ => "statobj",
 		_ => "?slot",
 	}
 }

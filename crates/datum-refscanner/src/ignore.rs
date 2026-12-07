@@ -7,7 +7,7 @@
 
 use crate::{
 	resolve::resolve_finding_var_name,
-	scanner::{HolderKind, ProcField, ScanReport},
+	scanner::{Container, HolderKind, ProcField, ScanReport},
 };
 use byond_heap::{
 	debug_line,
@@ -244,109 +244,88 @@ impl<T: Fn(u32) -> Option<String>, S: Fn(u32) -> Option<String>> Matcher<'_, T, 
 		resolve_finding_var_name(self.string, kind, id, var_name_id)
 	}
 
-	/// Drops the lists, and the rows about them, that only ignored holders keep
-	/// alive. A list another holder also owns keeps its finding: that holder is
-	/// a real way to reach the victim.
+	/// Drops the lists and alists, and the rows about them, that only ignored
+	/// holders keep alive.
+	///
+	/// "Keep alive" follows the owner chain down through containers. A
+	/// container is hidden when an ignored holder reaches it and no other
+	/// holder does: ignored `GLOB.x` and a live sleeping proc both holding list
+	/// A, with A holding list L, keeps L, because the proc really reaches it. A
+	/// container nothing in the report reaches (one the running call chain
+	/// holds, say) is never hidden.
 	fn drop_ignored_chains(&mut self, report: &mut ScanReport) {
-		let mut ignored_lists: FxHashSet<u32> = FxHashSet::default();
+		let mut ignored_roots: Vec<Container> = Vec::new();
+		let mut live_roots: Vec<Container> = Vec::new();
+		let mut inside: FxHashMap<Container, Vec<Container>> = FxHashMap::default();
 		for owner in &report.list_owners {
-			if owner.holder_kind != HolderKind::List
-				&& self.holder_ignored(
+			match Container::from_holder(owner.holder_kind, owner.holder_id) {
+				Some(parent) => inside.entry(parent).or_default().push(owner.held),
+				None if self.holder_ignored(
 					owner.holder_kind,
 					owner.holder_id,
 					owner.type_id,
 					owner.var_name_id,
-				) {
-				ignored_lists.insert(owner.list_id);
+				) =>
+				{
+					ignored_roots.push(owner.held);
+				}
+				None => live_roots.push(owner.held),
 			}
 		}
-		// Sleeping procs have their own owner rows, which the list owner map
-		// below cannot see. One that is not ignored is a real owner of its
-		// list.
-		let mut proc_held: FxHashSet<u32> = FxHashSet::default();
+		// Sleeping procs have their own owner rows. One that is not ignored is
+		// a real owner of its container.
 		for owner in &report.suspended_proc_list_owners {
 			if self.proc_ignored(owner.proc_id, owner.proc_path_id, owner.field) {
-				ignored_lists.insert(owner.list_id);
+				ignored_roots.push(owner.held);
 			} else {
-				proc_held.insert(owner.list_id);
+				live_roots.push(owner.held);
 			}
 		}
-		if ignored_lists.is_empty() {
+		if ignored_roots.is_empty() {
 			return;
 		}
 
-		let mut owners_by_list_id: FxHashMap<u32, Vec<&crate::scanner::ListOwner>> =
-			FxHashMap::default();
-		let mut lists_inside: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-		for owner in &report.list_owners {
-			owners_by_list_id
-				.entry(owner.list_id)
-				.or_default()
-				.push(owner);
-			if owner.holder_kind == HolderKind::List {
-				lists_inside
-					.entry(owner.holder_id)
-					.or_default()
-					.push(owner.list_id);
-			}
-		}
-
-		// A list inside an ignored list is ignored too.
-		let mut frontier: Vec<u32> = ignored_lists.iter().copied().collect();
-		while !frontier.is_empty() {
-			let mut next = Vec::new();
-			for holder in &frontier {
-				for &inner in lists_inside.get(holder).into_iter().flatten() {
-					if ignored_lists.insert(inner) {
-						next.push(inner);
-					}
-				}
-			}
-			frontier = next;
-		}
-
-		let mut only_ignored_owners: FxHashSet<u32> = FxHashSet::default();
-		for &list_id in &ignored_lists {
-			if proc_held.contains(&list_id) {
-				continue;
-			}
-			let all_ignored = owners_by_list_id
-				.get(&list_id)
-				.into_iter()
-				.flatten()
-				.all(|owner| match owner.holder_kind {
-					HolderKind::List => ignored_lists.contains(&owner.holder_id),
-					_ => self.holder_ignored(
-						owner.holder_kind,
-						owner.holder_id,
-						owner.type_id,
-						owner.var_name_id,
-					),
-				});
-			if all_ignored {
-				only_ignored_owners.insert(list_id);
-			}
-		}
+		let live = reachable(live_roots, &inside);
+		let hidden: FxHashSet<Container> = reachable(ignored_roots, &inside)
+			.into_iter()
+			.filter(|container| !live.contains(container))
+			.collect();
 
 		report.list_owners.retain(|owner| {
-			if owner.holder_kind == HolderKind::List {
-				return !ignored_lists.contains(&owner.holder_id);
-			}
-			!(ignored_lists.contains(&owner.list_id)
-				&& self.holder_ignored(
+			match Container::from_holder(owner.holder_kind, owner.holder_id) {
+				Some(parent) => !hidden.contains(&parent),
+				None => !self.holder_ignored(
 					owner.holder_kind,
 					owner.holder_id,
 					owner.type_id,
 					owner.var_name_id,
-				))
+				),
+			}
 		});
 		report
 			.list_findings
-			.retain(|finding| !only_ignored_owners.contains(&finding.list_id));
+			.retain(|finding| !hidden.contains(&finding.container));
 		report
 			.suspended_proc_list_owners
 			.retain(|owner| !self.proc_ignored(owner.proc_id, owner.proc_path_id, owner.field));
 	}
+}
+
+/// `roots` and every container inside them, at any depth.
+fn reachable(
+	roots: Vec<Container>,
+	inside: &FxHashMap<Container, Vec<Container>>,
+) -> FxHashSet<Container> {
+	let mut seen: FxHashSet<Container> = roots.iter().copied().collect();
+	let mut frontier = roots;
+	while let Some(container) = frontier.pop() {
+		for &inner in inside.get(&container).into_iter().flatten() {
+			if seen.insert(inner) {
+				frontier.push(inner);
+			}
+		}
+	}
+	seen
 }
 
 #[cfg(test)]
@@ -393,25 +372,31 @@ mod tests {
 			holder_id: 1,
 			var_name_id: u32::MAX,
 			type_id,
-			list_id,
+			held: Container::List(list_id),
 			slot: ListOwnerSlot::Var,
+		}
+	}
+
+	/// `parent` holds `held` as an element or an assoc value.
+	fn container_owner(parent: Container, held: Container) -> ListOwner {
+		let (holder_kind, holder_id) = parent.holder();
+		ListOwner {
+			holder_kind,
+			holder_id,
+			var_name_id: u32::MAX,
+			type_id: u32::MAX,
+			held,
+			slot: ListOwnerSlot::Vector(0),
 		}
 	}
 
 	fn list_owner(holder_id: u32, list_id: u32) -> ListOwner {
-		ListOwner {
-			holder_kind: HolderKind::List,
-			holder_id,
-			var_name_id: u32::MAX,
-			type_id: u32::MAX,
-			list_id,
-			slot: ListOwnerSlot::Var,
-		}
+		container_owner(Container::List(holder_id), Container::List(list_id))
 	}
 
 	fn list_finding(list_id: u32) -> ListFinding {
 		ListFinding {
-			list_id,
+			container: Container::List(list_id),
 			slot: ListSlot::Vector(0),
 			length: 1,
 			ref_count: 1,
@@ -426,8 +411,12 @@ mod tests {
 			line: 12,
 			field: ProcField::Local,
 			index: 0,
-			list_id,
+			held: Container::List(list_id),
 		}
+	}
+
+	fn surviving(report: &ScanReport) -> Vec<Container> {
+		report.list_findings.iter().map(|f| f.container).collect()
 	}
 
 	fn datum_finding(type_id: u32, var_name_id: u32) -> Finding {
@@ -624,13 +613,13 @@ mod tests {
 
 		filter_garbage(&mut report);
 
-		let surviving_lists: Vec<u32> = report.list_findings.iter().map(|lf| lf.list_id).collect();
+		let surviving_lists = surviving(&report);
 		assert!(
-			surviving_lists.contains(&10),
+			surviving_lists.contains(&Container::List(10)),
 			"shared list must keep its real leak path"
 		);
 		assert!(
-			!surviving_lists.contains(&20),
+			!surviving_lists.contains(&Container::List(20)),
 			"purely-garbage list should still be filtered"
 		);
 	}
@@ -680,14 +669,119 @@ mod tests {
 
 		filter_garbage(&mut report);
 
-		let surviving_lists: Vec<u32> = report
-			.list_findings
-			.iter()
-			.map(|finding| finding.list_id)
-			.collect();
-		assert_eq!(surviving_lists, vec![40, 50]);
+		assert_eq!(surviving(&report), vec![
+			Container::List(40),
+			Container::List(50)
+		]);
 		assert_eq!(report.list_owners.len(), 1);
 		assert_eq!(report.list_owners[0].holder_id, 2);
-		assert_eq!(report.list_owners[0].list_id, 40);
+		assert_eq!(report.list_owners[0].held, Container::List(40));
+	}
+
+	/// Ignored `GLOB.cache` and a live sleeping proc both hold container `a`,
+	/// and `a` holds list 20, which holds the victim.
+	fn shared_through(a: Container) -> ScanReport {
+		let mut report = ScanReport::default();
+		report.list_owners.push(ListOwner {
+			holder_kind: HolderKind::GlobalVar,
+			holder_id: 0,
+			var_name_id: 50,
+			type_id: u32::MAX,
+			held: a,
+			slot: ListOwnerSlot::Var,
+		});
+		report
+			.suspended_proc_list_owners
+			.push(SuspendedProcListOwner {
+				held: a,
+				..proc_owner(0, 40)
+			});
+		report
+			.list_owners
+			.push(container_owner(a, Container::List(20)));
+		report.list_findings.push(list_finding(20));
+		report
+	}
+
+	fn cache_strings(id: u32) -> Option<String> {
+		(id == 50)
+			.then(|| "cache".to_string())
+			.or_else(|| strings(id))
+	}
+
+	#[test]
+	fn a_list_an_ignored_global_and_a_live_proc_reach_through_a_shared_container_is_kept() {
+		// The proc really reaches list 20 through `a`, so neither 20's finding
+		// nor the row saying `a` holds it may go, whichever kind `a` is.
+		for a in [Container::List(10), Container::Alist(10)] {
+			let mut report = shared_through(a);
+
+			filter_with(
+				&mut report,
+				&rules("GLOB.cache"),
+				&typepaths,
+				&cache_strings,
+			);
+
+			assert_eq!(surviving(&report), vec![Container::List(20)], "via {a:?}");
+			let rows: Vec<(HolderKind, Container)> = report
+				.list_owners
+				.iter()
+				.map(|o| (o.holder_kind, o.held))
+				.collect();
+			assert_eq!(
+				rows,
+				vec![(a.holder().0, Container::List(20))],
+				"the global's row goes, the container's row stays, via {a:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn a_list_only_an_ignored_global_reaches_through_an_alist_is_dropped() {
+		// The same chain with the proc ignored too: nothing live reaches it.
+		let mut report = shared_through(Container::Alist(10));
+
+		filter_with(
+			&mut report,
+			&rules("GLOB.cache\n/proc/eepy"),
+			&typepaths,
+			&cache_strings,
+		);
+
+		assert_eq!(row_count(&report), 0);
+	}
+
+	#[test]
+	fn an_alist_and_a_list_with_the_same_number_are_not_confused() {
+		// GLOB.cache (ignored) holds alist 10; a live datum holds list 10. Each
+		// holds the victim. Keyed on bare ids, the live list 10 would keep the
+		// alist alive.
+		let mut report = ScanReport::default();
+		report.list_owners.push(ListOwner {
+			holder_kind: HolderKind::GlobalVar,
+			holder_id: 0,
+			var_name_id: 50,
+			type_id: u32::MAX,
+			held: Container::Alist(10),
+			slot: ListOwnerSlot::Var,
+		});
+		report.list_owners.push(datum_owner(REAGENTS, 10));
+		report.list_findings.push(list_finding(10));
+		report.list_findings.push(ListFinding {
+			container: Container::Alist(10),
+			slot: ListSlot::Assoc,
+			length: 1,
+			ref_count: 1,
+		});
+
+		filter_with(
+			&mut report,
+			&rules("GLOB.cache"),
+			&typepaths,
+			&cache_strings,
+		);
+
+		assert_eq!(surviving(&report), vec![Container::List(10)]);
 	}
 }

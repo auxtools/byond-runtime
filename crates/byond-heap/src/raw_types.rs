@@ -80,6 +80,26 @@ pub struct TurfVarNode {
 	pub var_block: VarBlock,      // +8..+24
 }
 
+/// The first fields of a cell-tracking node, which hangs off the bucket array
+/// `cell_image_tracking_buckets`. **Only the head is mapped**: the real node is
+/// 52 bytes on 516.1659..=1669 and 48 from 1679, and everything past
+/// `vis_locs` moved between the two, so do not take `size_of` as an allocation
+/// size or add a field past `+0x1C` without checking both. Offsets verified on
+/// 516.1659, 1669, 1679, 1687 and 1689, both platforms.
+///
+/// **Not the turf var node** ([`TurfVarNode`]): that one sits in the other
+/// bucket array and is 24 bytes.
+#[repr(C)]
+pub struct CellTrackingNode {
+	pub cell: u32,                        // +0x00 map cell id, the hash key
+	pub next: *const CellTrackingNode,    // +0x04 bucket chain, NULL-terminated
+	pub obj_contents_head: u32,           // +0x08
+	pub mob_contents_head: u32,           // +0x0C
+	pub attached_images: u32,             // +0x10
+	pub vis_contents: *const ValueVector, // +0x14 what this turf shows
+	pub vis_locs: *const ValueVector,     // +0x18 atoms and images that show this turf
+}
+
 /// Assoc red-black tree node. **The real node is 32 bytes** (`malloc(0x20)` at
 /// every insert site); this maps only the first 24, which is every field the
 /// walk reads. `parent` at +24 and the color byte at +28 are deliberately
