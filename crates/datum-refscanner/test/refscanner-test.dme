@@ -18,6 +18,7 @@
 #include "harness\findings.dm"
 #include "harness\runner.dm"
 #include "tests\direct_vars.dm"
+#include "tests\ignore.dm"
 #include "tests\keys.dm"
 #include "tests\lists.dm"
 #include "tests\negative.dm"

@@ -45,7 +45,7 @@ fn vis_field_label(var_name_id: u32) -> Option<&'static str> {
 /// scanner::CLIENT_SLOT_*) instead of a real string-table id - special-cased
 /// here rather than falling through to the `?{id}` fallback. Alist findings
 /// carry no name at all, and get the empty string for the same reason.
-fn resolve_finding_var_name(
+pub(crate) fn resolve_finding_var_name(
 	resolve_string: &impl Fn(u32) -> Option<String>,
 	holder_kind: HolderKind,
 	holder_id: u32,

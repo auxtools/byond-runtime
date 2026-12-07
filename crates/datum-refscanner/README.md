@@ -90,7 +90,8 @@ BYOND 517 and later remain unsupported until a catalog explicitly opts in.
 partial scan skipped and which units ran beyond the exact catalog. It's static
 per-init, so read it once. When the scan is partial, the human-readable
 `refscanner_get_findings` text also prepends a `#`-prefixed notice line; the
-`refscanner_get_findings_json` array is left unchanged.
+`refscanner_get_findings_json` array is left unchanged. The text output has a
+second notice for rows the ignore rules hid, see "Ignore Rules".
 
 ## What It Hooks
 
@@ -345,6 +346,47 @@ JSON output:
 ]
 ```
 
+## Ignore Rules
+
+A holder you already know about can be left out of the findings.
+`refscanner_set_ignore` (DM: `refscanner_ignore(list/rules)`) takes one rule per
+line and replaces the whole list; an empty list clears it. A bad line returns
+`line N: <why>` and keeps the old rules. Rules are settings, so
+`refscanner_clear` does not remove them.
+
+| Rule | Hides |
+|------|-------|
+| `/datum/foo` | every var of a holder whose typepath is `/datum/foo` or under it |
+| `/datum/foo.bar` | only var `bar` of those holders (`vis_contents` and `vis_locs` work too) |
+| `GLOB.name` | that global |
+| `/proc/foo` (a path with a `proc` or `verb` part) | every slot of a sleeping or waiting frame of that proc |
+| `/proc/foo.local` | only that slot kind of those frames: one of `src`, `usr`, `dot`, `arg`, `local`, `loop`, `outer_loop`, `stack`, `cache`, `cache_key`, `wait_value`, `wait_owner` |
+
+A list is hidden only when every holder of it is ignored. A list that an
+ignored holder shares with a real one keeps its finding, so a rule cannot hide a
+real leak that happens to share a list with known noise.
+
+The always-on rule is SSgarbage: `/datum/controller/subsystem/garbage` is
+ignored with no setup, because its queue holds every victim. Its rows are not
+counted below.
+
+Rows the user's rules removed are counted. `refscanner_get_hidden_count` returns
+the number for what is buffered right now (DM: `refscanner_hidden_count()`).
+Read it first, because `refscanner_get_findings` and
+`refscanner_get_findings_json` empty it along with the rows. The text output
+starts with `# N row(s) hidden by ignore rules`, and `refscanner_report()` logs
+the same line, so an empty report cannot be mistaken for "nothing holds it".
+
+Limits:
+
+- A type rule only reaches holders that carry a typepath: datums, objs, mobs and
+  areas. Turfs, images, clients and alists have none, so only `GLOB.` and proc
+  rules touch their neighbors.
+- Typepaths match by text. A type reparented with `parent_type` is not covered
+  by its parent's rule.
+- Proc rules match the proc name the report prints. `/proc/name` is what a
+  global proc prints; the names a type's own procs print have not been checked.
+
 ## Testing
 
 `test/` is a live-BYOND fixture, modeled on dmeow's harness: it builds
@@ -355,7 +397,9 @@ list keys, alist keys, and a sleeping proc holding the victim through each of:
 a local, a list in a local, an argument, a callee's argument, a loop copy, an
 outer loop copy, the operand stack and the expression cache. One more parks a
 proc on `shell()` so it lands in the client-wait table. `refscanner_scan_now`
-is checked on a mob held only by an item in its own contents.
+is checked on a mob held only by an item in its own contents. The ignore rules
+are checked with `scan_now` on a datum held by two vars and a global, and on a
+sleeping proc holding the victim as an argument and in a list.
 
 `cache_key`, `wait_value` and `wait_owner` are covered by the fake-heap unit
 tests only.

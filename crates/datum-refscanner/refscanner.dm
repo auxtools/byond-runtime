@@ -34,10 +34,24 @@
 	var/json = call_ext(REFSCANNER_DLL, "refscanner_get_coverage")()
 	return json ? json_decode(json) : null
 
+// Replaces the ignore rules, a list of strings: "/type", "/type.var", "GLOB.name",
+// "/proc/name" or "/proc/name.field". Returns "" or the first bad line. An empty
+// list clears them.
+/proc/refscanner_ignore(list/rules)
+	return call_ext(REFSCANNER_DLL, "refscanner_set_ignore")(rules.Join("\n"))
+
+// How many rows the ignore rules hid from what is buffered. Read it before
+// refscanner_report(), which empties the buffer.
+/proc/refscanner_hidden_count()
+	return text2num(call_ext(REFSCANNER_DLL, "refscanner_get_hidden_count")())
+
 // Logs findings to world.log and clears the buffer. Returns finding count.
 /proc/refscanner_report()
+	var/hidden = refscanner_hidden_count()
 	var/json = call_ext(REFSCANNER_DLL, "refscanner_get_findings_json")()
 	var/list/findings = json ? json_decode(json) : null
+	if(hidden)
+		world.log << "refscanner: [hidden] row(s) hidden by ignore rules"
 	if(!length(findings))
 		world.log << "refscanner: no findings"
 		return 0

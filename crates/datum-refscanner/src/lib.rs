@@ -8,6 +8,7 @@
 use byond_heap::{debug_line, logging, symbols};
 
 mod hook;
+mod ignore;
 mod output;
 mod resolve;
 mod scanner;
@@ -115,20 +116,57 @@ pub extern "C" fn refscanner_disarm(_argc: c_int, _argv: *const *const c_char) -
 // Returns one line per finding. Clears the buffer after reading. See
 // output::format_text for the line shapes. When the running build only supports
 // a partial scan, a `#`-prefixed notice line is prepended (see
-// refscanner_get_coverage for the machine-readable version).
+// refscanner_get_coverage for the machine-readable version). Rows the ignore
+// rules hid get a notice line too, so an empty report cannot be mistaken for
+// "nothing holds it".
 #[unsafe(no_mangle)]
 pub extern "C" fn refscanner_get_findings(
 	_argc: c_int,
 	_argv: *const *const c_char,
 ) -> *const c_char {
-	let mut guard = hook::RESULTS.lock();
-	if guard.is_empty() {
+	let results = take_results();
+	if results.is_empty() && results.hidden_rows == 0 {
 		return byond_return(None);
 	}
-	let results = std::mem::take(&mut *guard);
-	drop(guard);
 	let rows = unsafe { resolve::resolve_all_live(&results) };
-	byond_return(Some(incomplete_notice() + &output::format_text(&rows)))
+	byond_return(Some(
+		incomplete_notice() + &hidden_notice(results.hidden_rows) + &output::format_text(&rows),
+	))
+}
+
+fn take_results() -> hook::StoredResults {
+	std::mem::take(&mut *hook::RESULTS.lock())
+}
+
+fn hidden_notice(rows: usize) -> String {
+	if rows == 0 {
+		return String::new();
+	}
+	format!("# {rows} row(s) hidden by ignore rules\n")
+}
+
+// call_ext("datum_refscanner.dll",
+// "refscanner_set_ignore")("/datum/foo\nGLOB.bar") Replaces the ignore rules,
+// one per line: `/type`, `/type.var`, `GLOB.name`, `/proc/name` or
+// `/proc/name.field`. Returns "" or `line N: why`, and a bad line keeps the old
+// rules. An empty string clears them. Survives refscanner_clear, since rules
+// are settings and not results.
+#[unsafe(no_mangle)]
+pub extern "C" fn refscanner_set_ignore(argc: c_int, argv: *const *const c_char) -> *const c_char {
+	let text = first_arg(argc, argv).unwrap_or_default();
+	byond_return(ignore::set_rules(&text).err())
+}
+
+// call_ext("datum_refscanner.dll", "refscanner_get_hidden_count")()
+// How many rows the ignore rules hid from the findings buffered right now, as
+// text. Does not drain the buffer. Read it before refscanner_get_findings or
+// refscanner_get_findings_json, which reset it along with the rows.
+#[unsafe(no_mangle)]
+pub extern "C" fn refscanner_get_hidden_count(
+	_argc: c_int,
+	_argv: *const *const c_char,
+) -> *const c_char {
+	byond_return(Some(hook::RESULTS.lock().hidden_rows.to_string()))
 }
 
 // Header line prepended to text findings when the scan was partial. Empty
@@ -163,12 +201,10 @@ pub extern "C" fn refscanner_get_findings_json(
 	_argc: c_int,
 	_argv: *const *const c_char,
 ) -> *const c_char {
-	let mut guard = hook::RESULTS.lock();
-	if guard.is_empty() {
+	let results = take_results();
+	if results.is_empty() {
 		return byond_return(None);
 	}
-	let results = std::mem::take(&mut *guard);
-	drop(guard);
 	let rows = unsafe { resolve::resolve_all_live(&results) };
 	byond_return(Some(output::format_json(&rows)))
 }

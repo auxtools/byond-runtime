@@ -1,3 +1,17 @@
+use crate::{
+	ignore,
+	resolve::resolve_finding_var_name_live,
+	scanner::{
+		self, Finding, ListFinding, ListOwner, SuspendedProcFinding, SuspendedProcListOwner,
+	},
+};
+use byond_heap::{
+	debug_line, globals, logging,
+	resolve::{format_assoc_key, resolve_string},
+	symbols::{self, ExtraCatalog, ScanUnit},
+};
+use parking_lot::Mutex;
+use retour::GenericDetour;
 use std::{
 	cell::Cell,
 	sync::{
@@ -6,25 +20,6 @@ use std::{
 	},
 };
 
-use indexmap::IndexSet;
-use parking_lot::Mutex;
-use retour::GenericDetour;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-
-use byond_heap::{
-	debug_line, globals, logging,
-	resolve::{format_assoc_key, resolve_string, resolve_typepath},
-	symbols::{self, ExtraCatalog, ScanUnit},
-};
-
-use crate::{
-	resolve::resolve_finding_var_name_live,
-	scanner::{
-		self, Finding, ListFinding, ListOwner, SuspendedProcFinding, SuspendedProcListOwner,
-	},
-};
-
-type FxIndexSet<T> = IndexSet<T, FxBuildHasher>;
 type EraseRefFn = extern "C" fn(u32, u32, u32) -> u8;
 
 // ---------- state ------------------------------------------------------
@@ -36,6 +31,9 @@ pub(crate) struct StoredResults {
 	pub(crate) list_owners: Vec<ListOwner>,
 	pub(crate) suspended_proc_findings: Vec<SuspendedProcFinding>,
 	pub(crate) suspended_proc_list_owners: Vec<SuspendedProcListOwner>,
+	/// Rows the user's ignore rules took out. Kept apart from the row vecs so a
+	/// scan that hid everything still says so.
+	pub(crate) hidden_rows: usize,
 }
 
 impl StoredResults {
@@ -56,6 +54,7 @@ pub(crate) static RESULTS: Mutex<StoredResults> = Mutex::new(StoredResults {
 	list_owners: Vec::new(),
 	suspended_proc_findings: Vec::new(),
 	suspended_proc_list_owners: Vec::new(),
+	hidden_rows: 0,
 });
 static HOOK: OnceLock<GenericDetour<EraseRefFn>> = OnceLock::new();
 
@@ -227,138 +226,6 @@ fn proc_slot_label(field: scanner::ProcField, index: u32) -> String {
 	}
 }
 
-// ---------- SSgarbage filter --------------------------------------------
-
-/// Remove list_findings/list_owners whose entire ownership chain terminates at
-/// /datum/controller/subsystem/garbage (SSgarbage queues). These are expected
-/// noise - not real leaks. Does NOT touch `report.findings` (SSgarbage doesn't
-/// hold direct datum-var refs to the victim, only list-mediated ones).
-unsafe fn filter_ssgarbage(report: &mut scanner::ScanReport) {
-	filter_ssgarbage_with(report, |type_id| unsafe { resolve_typepath(type_id) });
-}
-
-/// Pure core of `filter_ssgarbage`, with typepath resolution injected so it's
-/// unit-testable against a synthetic report without a live BYOND process.
-fn filter_ssgarbage_with(
-	report: &mut scanner::ScanReport,
-	resolve_typepath: impl Fn(u32) -> Option<String>,
-) {
-	use scanner::HolderKind;
-
-	// Same type_id can appear in many owners and classification passes, so
-	// cache the resolved typepath check instead of resolving it from scratch.
-	let mut garbage_type_cache: FxHashMap<u32, bool> = FxHashMap::default();
-	let mut is_garbage_datum = |type_id: u32| {
-		*garbage_type_cache.entry(type_id).or_insert_with(|| {
-			resolve_typepath(type_id)
-				.as_deref()
-				.map(|tp| tp.contains("subsystem/garbage"))
-				.unwrap_or(false)
-		})
-	};
-
-	let mut owners_by_list_id: FxHashMap<u32, Vec<&scanner::ListOwner>> = FxHashMap::default();
-	let mut owned_lists_by_holder_id: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-	for owner in &report.list_owners {
-		owners_by_list_id
-			.entry(owner.list_id)
-			.or_default()
-			.push(owner);
-		if owner.holder_kind == HolderKind::List {
-			owned_lists_by_holder_id
-				.entry(owner.holder_id)
-				.or_default()
-				.push(owner.list_id);
-		}
-	}
-
-	// Collect list IDs directly owned by a garbage-subsystem datum.
-	let mut garbage_lists: FxIndexSet<u32> = report
-		.list_owners
-		.iter()
-		.filter(|o| o.holder_kind == HolderKind::Datum && is_garbage_datum(o.type_id))
-		.map(|o| o.list_id)
-		.collect();
-
-	if garbage_lists.is_empty() {
-		return;
-	}
-
-	// BFS: expand through list-in-list ownership down to the victim.
-	// A list_owner with holder_kind=List means holder_id contains list_id.
-	// We want to collect all list IDs reachable *from* garbage_lists downward.
-	let mut frontier: FxIndexSet<u32> = garbage_lists.clone();
-	loop {
-		let next: FxIndexSet<u32> = frontier
-			.iter()
-			.filter_map(|holder_id| owned_lists_by_holder_id.get(holder_id))
-			.flatten()
-			.copied()
-			.filter(|list_id| !garbage_lists.contains(list_id))
-			.collect();
-		if next.is_empty() {
-			break;
-		}
-		garbage_lists.extend(next.iter().copied());
-		frontier = next;
-	}
-
-	// A sleeping proc is never garbage-chain plumbing, and its owner rows live
-	// in their own vec rather than `list_owners`, so the loop below cannot see
-	// them. Without this a list held by both the SSgarbage queue and a
-	// sleeping proc loses its finding, which is a real leak going quiet.
-	//
-	// Deliberately narrow: this rescues `list_findings` only. The
-	// `list_owners.retain` above keys off `garbage_lists`, so intermediate
-	// list-in-list links inside the chain are still dropped - you get the
-	// sleeping proc and the leaking list, but a long chain can have a gap in
-	// the middle. Widening it means threading these ids through
-	// `garbage_lists` too.
-	let suspended_owned: FxHashSet<u32> = report
-		.suspended_proc_list_owners
-		.iter()
-		.map(|o| o.list_id)
-		.collect();
-
-	// A garbage list is only safe to drop if EVERY recorded owner referencing
-	// it is itself part of the garbage chain. A shared list (e.g. also held by
-	// an innocent datum's var, not just the SSgarbage queue) still has a real
-	// leak path through that innocent owner - keep its finding.
-	let purely_garbage: FxHashSet<u32> = garbage_lists
-		.iter()
-		.copied()
-		.filter(|list_id| !suspended_owned.contains(list_id))
-		.filter(|&list_id| {
-			owners_by_list_id
-				.get(&list_id)
-				.into_iter()
-				.flatten()
-				.all(|o| match o.holder_kind {
-					HolderKind::Datum => is_garbage_datum(o.type_id),
-					HolderKind::List => garbage_lists.contains(&o.holder_id),
-					_ => false,
-				})
-		})
-		.collect();
-
-	drop(owned_lists_by_holder_id);
-	drop(owners_by_list_id);
-
-	// Drop list_owners that are just garbage-chain plumbing (both the datum
-	// terminus and intermediate list-in-list links).
-	report.list_owners.retain(|o| {
-		(o.holder_kind != HolderKind::List || !garbage_lists.contains(&o.holder_id))
-			&& (o.holder_kind != HolderKind::Datum
-				|| !garbage_lists.contains(&o.list_id)
-				|| !is_garbage_datum(o.type_id))
-	});
-
-	// Drop list_findings only for lists with no non-garbage owner path.
-	report
-		.list_findings
-		.retain(|lf| !purely_garbage.contains(&lf.list_id));
-}
-
 fn record(report: scanner::ScanReport) {
 	let mut r = RESULTS.lock();
 	r.findings.extend(report.findings);
@@ -368,6 +235,10 @@ fn record(report: scanner::ScanReport) {
 		.extend(report.suspended_proc_findings);
 	r.suspended_proc_list_owners
 		.extend(report.suspended_proc_list_owners);
+}
+
+fn note_hidden(rows: usize) {
+	RESULTS.lock().hidden_rows += rows;
 }
 
 /// The same scan the hook runs, on an object that is still alive, so nothing
@@ -381,7 +252,7 @@ fn record(report: scanner::ScanReport) {
 pub(crate) unsafe fn scan_now(tag: u32, data: u32) {
 	debug_line!("live scan: tag=0x{:X} data={data}", tag & 0xFF);
 	let mut report = scanner::run(tag, data);
-	filter_ssgarbage(&mut report);
+	note_hidden(ignore::apply(&mut report));
 	debug_scan_report("live", &report);
 	record(report);
 }
@@ -416,7 +287,7 @@ extern "C" fn erasure_hook(leaked_tag: u32, leaked_data: u32, refcount: u32) -> 
 			 data={leaked_data} refcount={refcount}"
 		);
 		let mut pre_report = scanner::run(leaked_tag, leaked_data);
-		filter_ssgarbage(&mut pre_report);
+		note_hidden(ignore::apply(&mut pre_report));
 		debug_scan_report("pre-erasure", &pre_report);
 		let pre_has_findings = pre_report.has_findings();
 		if pre_has_findings {
@@ -439,7 +310,7 @@ extern "C" fn erasure_hook(leaked_tag: u32, leaked_data: u32, refcount: u32) -> 
 		let run_post = clean == 0 || !pre_has_findings;
 		if run_post {
 			let mut post_report = scanner::run(leaked_tag, leaked_data);
-			filter_ssgarbage(&mut post_report);
+			let post_hidden = ignore::apply(&mut post_report);
 			debug_scan_report("post-erasure", &post_report);
 			// Record post findings only when erasure was dirty and pre-scan was
 			// empty: means BYOND's pass failed to clean refs we didn't see
@@ -448,6 +319,7 @@ extern "C" fn erasure_hook(leaked_tag: u32, leaked_data: u32, refcount: u32) -> 
 				debug_line!(
 					"recording post-erasure findings because no pre-erasure findings were seen",
 				);
+				note_hidden(post_hidden);
 				record(post_report);
 			}
 		} else {
@@ -542,17 +414,6 @@ fn try_install_hook() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use scanner::{HolderKind, ListFinding, ListOwner, ListOwnerSlot, ListSlot, ScanReport};
-
-	fn resolver_with_garbage_type(garbage_type_id: u32) -> impl Fn(u32) -> Option<String> {
-		move |type_id| {
-			if type_id == garbage_type_id {
-				Some("/datum/controller/subsystem/garbage".to_string())
-			} else {
-				Some("/datum/reagents".to_string())
-			}
-		}
-	}
 
 	#[test]
 	fn only_the_game_thread_takes_the_arm() {
@@ -569,166 +430,5 @@ mod tests {
 		assert!(take_arm(), "the game thread takes it");
 		assert!(!SCAN_ARMED.load(Ordering::SeqCst));
 		assert!(!take_arm(), "a second erase finds it unarmed");
-	}
-
-	#[test]
-	fn shared_list_survives_filtering_but_pure_garbage_list_is_dropped() {
-		let mut report = ScanReport::default();
-
-		// list 10: owned by both the garbage subsystem AND an innocent datum -
-		// a real leak path exists through the innocent owner, so its finding
-		// must survive (this is the bug the old all-owners-dropped logic hit).
-		report.list_owners.push(ListOwner {
-			holder_kind: HolderKind::Datum,
-			holder_id: 1,
-			var_name_id: u32::MAX,
-			type_id: 100, // garbage subsystem
-			list_id: 10,
-			slot: ListOwnerSlot::Var,
-		});
-		report.list_owners.push(ListOwner {
-			holder_kind: HolderKind::Datum,
-			holder_id: 2,
-			var_name_id: 5,
-			type_id: 200, // innocent datum
-			list_id: 10,
-			slot: ListOwnerSlot::Var,
-		});
-		report.list_findings.push(ListFinding {
-			list_id: 10,
-			slot: ListSlot::Vector(0),
-			length: 1,
-			ref_count: 1,
-		});
-
-		// list 20: owned ONLY by the garbage subsystem - pure noise, drop it.
-		report.list_owners.push(ListOwner {
-			holder_kind: HolderKind::Datum,
-			holder_id: 1,
-			var_name_id: u32::MAX,
-			type_id: 100,
-			list_id: 20,
-			slot: ListOwnerSlot::Var,
-		});
-		report.list_findings.push(ListFinding {
-			list_id: 20,
-			slot: ListSlot::Vector(0),
-			length: 1,
-			ref_count: 1,
-		});
-
-		filter_ssgarbage_with(&mut report, resolver_with_garbage_type(100));
-
-		let surviving_lists: Vec<u32> = report.list_findings.iter().map(|lf| lf.list_id).collect();
-		assert!(
-			surviving_lists.contains(&10),
-			"shared list must keep its real leak path"
-		);
-		assert!(
-			!surviving_lists.contains(&20),
-			"purely-garbage list should still be filtered"
-		);
-	}
-
-	#[test]
-	fn a_garbage_list_a_sleeping_proc_also_holds_keeps_its_finding() {
-		// The sleeping proc's owner rows live in their own vec, so the filter's
-		// owner map cannot see them. Without the explicit rescue this list
-		// looks purely-garbage and its finding is dropped - a real leak going
-		// quiet.
-		let mut report = ScanReport::default();
-		report.list_owners.push(ListOwner {
-			holder_kind: HolderKind::Datum,
-			holder_id: 1,
-			var_name_id: u32::MAX,
-			type_id: 100, // garbage subsystem
-			list_id: 10,
-			slot: ListOwnerSlot::Var,
-		});
-		report
-			.suspended_proc_list_owners
-			.push(SuspendedProcListOwner {
-				proc_id: 3,
-				proc_path_id: 40,
-				filename_id: 41,
-				line: 12,
-				field: scanner::ProcField::Local,
-				index: 0,
-				list_id: 10,
-			});
-		report.list_findings.push(ListFinding {
-			list_id: 10,
-			slot: ListSlot::Vector(0),
-			length: 1,
-			ref_count: 1,
-		});
-
-		filter_ssgarbage_with(&mut report, resolver_with_garbage_type(100));
-
-		assert_eq!(
-			report.list_findings.len(),
-			1,
-			"a sleeping proc is a real owner, so the list is not purely garbage"
-		);
-		assert_eq!(
-			report.suspended_proc_list_owners.len(),
-			1,
-			"and the proc's own row is never garbage-chain plumbing"
-		);
-	}
-
-	#[test]
-	fn nested_cycles_and_shared_owners_filter_deterministically() {
-		let mut report = ScanReport::default();
-		let owner = |holder_kind, holder_id, type_id, list_id| ListOwner {
-			holder_kind,
-			holder_id,
-			var_name_id: u32::MAX,
-			type_id,
-			list_id,
-			slot: ListOwnerSlot::Var,
-		};
-		let finding = |list_id| ListFinding {
-			list_id,
-			slot: ListSlot::Vector(0),
-			length: 1,
-			ref_count: 1,
-		};
-
-		report
-			.list_owners
-			.push(owner(HolderKind::Datum, 1, 100, 10));
-		report
-			.list_owners
-			.push(owner(HolderKind::List, 10, u32::MAX, 20));
-		report
-			.list_owners
-			.push(owner(HolderKind::List, 20, u32::MAX, 10));
-
-		report
-			.list_owners
-			.push(owner(HolderKind::Datum, 1, 100, 30));
-		report
-			.list_owners
-			.push(owner(HolderKind::List, 30, u32::MAX, 40));
-		report
-			.list_owners
-			.push(owner(HolderKind::Datum, 2, 200, 40));
-
-		report
-			.list_findings
-			.extend([10, 20, 30, 40, 50].into_iter().map(finding));
-
-		filter_ssgarbage_with(&mut report, resolver_with_garbage_type(100));
-
-		let surviving_lists: Vec<u32> = report
-			.list_findings
-			.iter()
-			.map(|finding| finding.list_id)
-			.collect();
-		assert_eq!(surviving_lists, vec![40, 50]);
-		assert_eq!(report.list_owners.len(), 1);
-		assert_eq!(report.list_owners[0].holder_id, 2);
-		assert_eq!(report.list_owners[0].list_id, 40);
 	}
 }

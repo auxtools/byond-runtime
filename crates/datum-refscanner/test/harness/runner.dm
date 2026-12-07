@@ -13,6 +13,7 @@
 	refscanner_run_turfs_tests()
 	refscanner_run_text_path_test()
 	refscanner_run_scan_now_tests()
+	refscanner_run_ignore_tests()
 	refscanner_run_negative_test()
 
 	return refscanner_test_finish()
