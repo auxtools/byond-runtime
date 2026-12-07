@@ -16,6 +16,9 @@
 //!   over the hub connection's socket, which drops other players with a
 //!   sequence number error (`hub_socket_guard`).
 //!
+//! It also carries a probe, not a patch, that reads how long the turf slot
+//! hash's chains are (`turf_slot_probe`, 516.1659 to 516.1689).
+//!
 //! Loaded standalone, DM calls `byond_speedups_init` once, before anything else
 //! patches DreamDaemon. Linked into dmeow, its init calls [`install`]. Each
 //! patch has its own switch, read from the environment: see the README.
@@ -41,6 +44,8 @@ mod proc_name_lookup;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod split_value_loads;
 mod string_rebuild;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod turf_slot_probe;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod turf_var_tail_insert;
 
@@ -128,4 +133,19 @@ pub extern "C" fn byond_speedups_init(_argc: c_int, _argv: *const *const c_char)
 #[unsafe(no_mangle)]
 pub extern "C" fn byond_speedups_stats(_argc: c_int, _argv: *const *const c_char) -> *const c_char {
 	byond_return(summary())
+}
+
+// call_ext(dll, "byond_speedups_turf_slots")()
+// One line of `key=value` pairs about the turf slot hash's chains. Reads every
+// map cell, so a few milliseconds on a station map: call it on purpose, not
+// every tick.
+#[unsafe(no_mangle)]
+pub extern "C" fn byond_speedups_turf_slots(
+	_argc: c_int,
+	_argv: *const *const c_char,
+) -> *const c_char {
+	#[cfg(all(target_os = "linux", target_arch = "x86"))]
+	return byond_return(turf_slot_probe::probe());
+	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+	byond_return("turf_slot_probe_error=\"only exists for 32-bit Linux\"".to_owned())
 }

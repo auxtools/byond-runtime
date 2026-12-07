@@ -200,6 +200,33 @@
 				rows += "[pass] [i] [name] [answer]"
 	return jointext(rows, ",")
 
+// The turf slot probe, which every mode has since it patches nothing. A look no
+// turf had before adds a slot, and dead slots wait for a rare GC, so 3,000
+// fresh looks add exactly 3,000; that many over 1024 buckets means the probe
+// has to follow the chain links to count them.
+/proc/speedups_turf_slots()
+	var/failures = 0
+	var/list/lines = list()
+	lines += call_ext(speedups_dll(), "byond_speedups_turf_slots")()
+	var/list/turfs = block(locate(1, 1, 1), locate(world.maxx, world.maxy, 1))
+	for(var/i in 1 to 3000)
+		var/turf/T = turfs[(i - 1) % length(turfs) + 1]
+		T.icon_state = "speedups_slot_[i]"
+	lines += call_ext(speedups_dll(), "byond_speedups_turf_slots")()
+	// the cell array and its count move, and the probe has to read them again
+	world.maxz++
+	lines += call_ext(speedups_dll(), "byond_speedups_turf_slots")()
+	for(var/line in lines)
+		world.log << "SPEEDUPS_TEST_TURF_SLOTS: [line]"
+		for(var/key in list("turf_slots", "turf_slots_used", "turf_slot_cells", "turf_slot_chain_min", "turf_slot_chain_median", "turf_slot_chain_p90", "turf_slot_chain_max", "turf_slot_mean_walk", "turf_slot_probe_us"))
+			failures += speedups_expect(isnum(speedups_stat(line, key)), "the turf slot probe gave no [key]")
+		failures += speedups_expect(speedups_stat(line, "turf_slots_used") <= speedups_stat(line, "turf_slots"), "more turf slots in use than in the hash")
+	var/grew = speedups_stat(lines[2], "turf_slots") - speedups_stat(lines[1], "turf_slots")
+	failures += speedups_expect(grew == 3000, "3,000 new turf looks added [grew] turf slots")
+	var/cells = world.maxx * world.maxy * world.maxz
+	failures += speedups_expect(speedups_stat(lines[3], "turf_slot_cells") == cells, "the probe saw [speedups_stat(lines[3], "turf_slot_cells")] map cells, not [cells]")
+	return failures
+
 /proc/speedups_dll()
 	var/static/cached
 	if(!cached)
@@ -299,6 +326,7 @@
 		failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_mismatched") == 0, "the proc name lookup disagreed with BYOND's")
 		if(mode == "check")
 			failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_checked") > 0, "no proc name lookup was checked")
+	failures += speedups_turf_slots()
 	var/rebuilds = speedups_stat(stats, "rebuilds")
 	switch(mode)
 		if("off")

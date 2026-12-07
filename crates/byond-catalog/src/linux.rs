@@ -2388,6 +2388,13 @@ const SPEEDUPS_RANGE: VersionRange = VersionRange {
 	max: 1687,
 };
 
+// Wider than the patches: the turf slot probe only reads, and the recipes it
+// shares with the recorder and the JIT cover these builds too.
+const TURF_SLOT_PROBE_RANGE: VersionRange = VersionRange {
+	min: 1659,
+	max: 1689,
+};
+
 /// byond-speedups' targets. `rebalance_strings` lives in [`TRACY_CATALOG`];
 /// `inc_ref_count`, `dec_ref_count` and `get_variable` in [`AUXTOOLS_CATALOG`].
 pub const SPEEDUPS_CATALOG: &[Recipe] = &[
@@ -2719,6 +2726,22 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		),
 		hops: &[],
 		extract: Extract::Offset(65),
+	},
+	Recipe {
+		name: "turf_slot_intern_hash",
+		versions: TURF_SLOT_PROBE_RANGE,
+		// `turf_slot_intern`'s 1024 chain heads, `u32` slot ids: the bucket
+		// lookup (`and eax, 3FFh`, then `[eax*4 + hash]`) and the chain walk,
+		// whose next slot is at record +0x14. A build that changes the bucket
+		// count or the link offset stops matching.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"25 FF 03 00 00 8B 1C 85 ?? ?? ?? ?? 8D 0C 85 ?? ?? ?? ?? 89 44 24 ?? 89 4C 24 ?? 81 \
+			 FB FF FF 00 00 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? EB ?? 8D B4 26 00 00 00 00 90 8B \
+			 58 14 81 FB FF FF 00 00 74 ?? 8B 04 99 3B 10 75 EE",
+		),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
 	},
 ];
 

@@ -21,6 +21,9 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
 
 Each one installs on its own and has its own switch.
 
+It also carries one probe that patches nothing: `byond_speedups_turf_slots` reads how long the
+chains of BYOND's turf slot hash are, on Linux 516.1659 to 516.1689.
+
 ## The string tree rebuild
 
 BYOND finds a string by walking a tree sorted by text, and never balances that
@@ -386,6 +389,42 @@ would have resolved before.
   claims about 4% on proc calls.
 - **Written while the game runs, and not atomically.** Install during init.
 
+## Turf slot probe
+
+Not a patch. A turf slot is one record per distinct look (type, appearance, area and a little
+more) a turf has had. Every change to a turf looks its new key up in a hash with a fixed 1024
+buckets, and a dead slot stays in its chain until BYOND's slot GC runs, which is rare. So the
+chains grow over a round, and every lookup walks one. In a lighting profile in byond-re, that
+walk was most of the time a lighting update spent.
+
+```dm
+var/line = call_ext("./libbyond_speedups.so", "byond_speedups_turf_slots")()
+```
+
+It returns one line of `key=value` pairs:
+
+| key | is |
+|---|---|
+| `turf_slots` | records in the hash, dead ones included |
+| `turf_slots_used` | distinct slots some map cell holds now |
+| `turf_slot_cells` | map cells, `maxx * maxy * maxz` |
+| `turf_slot_chain_min`, `_median`, `_p90`, `_max` | chain lengths; median and p90 are the 512th and 921st of the 1024 sorted |
+| `turf_slot_mean_walk` | records a lookup of an existing slot reads, on average |
+| `turf_slot_probe_us` | how long the probe took |
+
+On a failure the line is `turf_slot_probe_error="..."` instead.
+
+It reads every map cell, so it costs time in proportion to the map: about 50 us for the test
+world's 6,727 cells. A station map of 255 x 255 x 11 has 715,275 cells and was not timed. Call
+it on purpose, not every tick, and only from the game thread: BYOND changes these tables there
+without a lock.
+
+Not tied to 516.1687 like the patches: it writes nothing, and its four addresses come from
+recipes checked on every local Linux build from 1659 to 1689. The bucket array's recipe matches
+the bucket mask (`0x3FF`) and the chain link offset (`+0x14`), so a build that changes either
+makes the probe return an error rather than read the wrong thing. Windows has no probe; its
+record layout and hash were never read.
+
 ## Using it
 
 Standalone, from DM, before anything else patches DreamDaemon:
@@ -474,6 +513,11 @@ thousand, and fails unless the stats say what the mode should:
 - `on`: every rebuild took the walk's order and none fell back.
 - `check`: every rebuild's walk matched BYOND's sort, with no mismatch and no
   fallback.
+
+In every mode it also runs the turf slot probe, gives turfs 3,000 looks none had before, and
+probes again: the slot count has to grow by exactly 3,000, which over 1024 buckets means the
+probe followed the chain links. Then `world.maxz++` and a third probe has to see
+`maxx * maxy * maxz` cells, so the moved cell array was read again.
 
 `off` also switches the code patches off, and `on` and `check` need each of them
 installed with no skipped call site. The world prints a digest of ref counts, var
