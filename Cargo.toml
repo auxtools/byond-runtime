@@ -6,6 +6,7 @@ members = [
 	"crates/byond-memprofile",
 	"crates/byond-speedups",
 	"crates/byond-tracy",
+	"crates/byond-world-cpu",
 	"crates/datum-refscanner",
 ]
 

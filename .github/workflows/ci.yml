@@ -74,12 +74,13 @@ jobs:
       - run: >
           cargo build --release --locked --target i686-unknown-linux-gnu
           -p byond-memprofile -p datum-refscanner -p byond-speedups -p byond-tracy
+          -p byond-world-cpu
       - name: Stage and compress debug info
         run: |
           out=target/i686-unknown-linux-gnu/release
           objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
           mkdir dist
-          for lib in byond_memprofile datum_refscanner byond_speedups byond_tracy; do
+          for lib in byond_memprofile datum_refscanner byond_speedups byond_tracy byond_world_cpu; do
             # the C++ that auxtools and byond-tracy compile keeps its DWARF
             # inside the .so, so compress both files
             "$objcopy" --compress-debug-sections=zstd "$out/lib$lib.so" "dist/lib$lib.so"
@@ -103,7 +104,7 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target i686-pc-windows-msvc --no-self-update
           rustup default "$RUST_VERSION"
-      # no byond-speedups: its patches are Linux only
+      # no byond-speedups or byond-world-cpu: their patches are Linux only
       - run: >
           cargo build --release --locked --target i686-pc-windows-msvc
           -p byond-memprofile -p datum-refscanner -p byond-tracy

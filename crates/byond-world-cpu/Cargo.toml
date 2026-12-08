@@ -1,0 +1,20 @@
+[package]
+name = "byond-world-cpu"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+workspace = "../.."
+description = "Makes DM's world.cpu and world.map_cpu return the newest per-tick sample instead of BYOND's average of the last 16 ticks"
+
+[lib]
+# cdylib is the standalone library for `call_ext`, rlib is for linking it into
+# another library, the way dmeow links byond-speedups.
+crate-type = ["cdylib", "rlib"]
+
+# Linux only, same versions as byond-speedups so a library that links both gets
+# one copy of each.
+[target.'cfg(target_os = "linux")'.dependencies]
+byond-scan = "0.1"
+byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-linux"] }
+libc = "0.2"
+region = "3"

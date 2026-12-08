@@ -11,6 +11,7 @@ runtime, so one build works across BYOND versions.
 | [`datum-refscanner`](crates/datum-refscanner/README.md) | Finds what still holds a reference to a datum, before or after a hard delete |
 | [`byond-speedups`](crates/byond-speedups/README.md) | DreamDaemon speed patches for 516.1687 Linux, plus a guard against players dropped with "Sequence number N expected but 42 received" |
 | [`byond-tracy`](crates/byond-tracy/README.md) | A proc-level profiler that records `.utracy` captures for [rtracy3](https://github.com/auxtools/rtracy3) to replay into Tracy |
+| [`byond-world-cpu`](crates/byond-world-cpu/README.md) | Makes `world.cpu` and `world.map_cpu` return the newest per-tick sample instead of a 16-tick average, on 516.1659 to 516.1689 Linux |
 
 Everything is 32-bit x86, like BYOND itself: `i686-pc-windows-msvc` and
 `i686-unknown-linux-gnu`. `.cargo/config.toml` makes Windows the default target.
@@ -20,11 +21,11 @@ Everything is 32-bit x86, like BYOND itself: `i686-pc-windows-msvc` and
 Each [release](https://github.com/auxtools/byond-runtime/releases) carries:
 
 - Windows: `byond_memprofile.dll`, `datum_refscanner.dll`, `byond_tracy.dll`, each with its `.pdb`.
-  byond-speedups has no Windows build: its patches are Linux only.
+  byond-speedups and byond-world-cpu have no Windows build: their patches are Linux only.
 - Linux: `libbyond_memprofile.so`, `libdatum_refscanner.so`, `libbyond_speedups.so`,
-  `libbyond_tracy.so`, each with its debug info in a `.dwp` file beside it. Both carry their debug
-  sections compressed with zstd. They are built on Debian bookworm and need nothing newer than its
-  glibc 2.36 and libstdc++.
+  `libbyond_tracy.so`, `libbyond_world_cpu.so`, each with its debug info in a `.dwp` file beside
+  it. Both carry their debug sections compressed with zstd. They are built on Debian bookworm
+  and need nothing newer than its glibc 2.36 and libstdc++.
 - The DM files that call them: `memprofile.dm`, `refscanner.dm`, `byond_tracy.dm`.
 
 Every file has a GitHub artifact attestation, so you can check it came from this repo's CI:
