@@ -3,10 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions: {}
@@ -17,7 +16,7 @@ env:
 
 jobs:
   check:
-    if: github.event_name != 'release'
+    if: github.ref_type != 'tag'
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +121,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -138,8 +137,11 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
-      - if: github.event_name == 'release'
+      # immutable releases lock assets on publish, so upload to a draft first
+      - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
