@@ -2410,6 +2410,33 @@ const TURF_SLOT_PROBE_RANGE: VersionRange = VersionRange {
 	max: 1689,
 };
 
+// world.cpu and world.map_cpu: the two 16-sample rings `server_tick` averages
+// into them, and the two `get_world_var` cases that hand them to DM. every
+// mask below is unique on 515.1644 through 516.1689 too; the range stops at
+// 1659 like the rest of the catalog.
+const CPU_RANGE: VersionRange = VersionRange {
+	min: 1659,
+	max: 1689,
+};
+
+// the post-send sample, from the index store through the `world.map_cpu`
+// store. memory operands in order: cpu_index=0, cpu_value_sum=1,
+// cpu_value_table=2 (sum and table again at 3 and 4, then a constant at 5),
+// world_cpu_value=6, presend_cpu_average=7, world_map_cpu_value=8.
+// `server_tick` has a second copy of this block for ticks that skip map
+// sending; it indexes with edx instead of ecx, so it does not match.
+const CPU_POST_SEND_SIG: &str = "83 E0 0F DE F9 A2 ?? ?? ?? ?? D9 1C 24 D9 04 24 D9 05 ?? ?? ?? \
+                                 ?? D8 24 8D ?? ?? ?? ?? D8 C1 D9 15 ?? ?? ?? ?? D9 C9 D9 1C 8D \
+                                 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D9 15 ?? ?? ?? ?? D9 05 ?? ?? ?? \
+                                 ?? D9 C1 D8 E1 D9 1D";
+
+// the pre-send sample, up to the `call send_maps`. memory operands in order:
+// presend_cpu_value_sum=0, presend_cpu_value_table=1 (both again at 2 and 3,
+// then a constant at 4), presend_cpu_index=5, presend_cpu_average=6.
+const CPU_PRE_SEND_SIG: &str = "D9 05 ?? ?? ?? ?? D8 24 95 ?? ?? ?? ?? D8 C1 D9 15 ?? ?? ?? ?? D9 \
+                                C9 D9 1C 95 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? 31 D2 3C 10 0F 43 C2 A2 \
+                                ?? ?? ?? ?? D9 1D ?? ?? ?? ?? E8";
+
 /// byond-speedups' targets. `rebalance_strings` lives in [`TRACY_CATALOG`];
 /// `inc_ref_count`, `dec_ref_count` and `get_variable` in [`AUXTOOLS_CATALOG`].
 pub const SPEEDUPS_CATALOG: &[Recipe] = &[
@@ -2757,6 +2784,111 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		),
 		hops: &[],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "world_cpu_value",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(6)),
+	},
+	Recipe {
+		name: "world_map_cpu_value",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(8)),
+	},
+	Recipe {
+		name: "cpu_value_table",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(2)),
+	},
+	Recipe {
+		name: "cpu_value_sum",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
+	},
+	Recipe {
+		name: "cpu_index",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "presend_cpu_value_table",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_PRE_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
+	},
+	Recipe {
+		name: "presend_cpu_value_sum",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_PRE_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "presend_cpu_index",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_PRE_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(5)),
+	},
+	Recipe {
+		name: "presend_cpu_average",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_PRE_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(6)),
+	},
+	Recipe {
+		name: "send_maps_skip_ticks",
+		versions: CPU_RANGE,
+		// `movzx ebx, word [skip]`, then the decremented copy stored back
+		// before `test bx, bx` decides whether this tick sends maps
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"0F B7 1D ?? ?? ?? ?? 66 0F 6E C0 66 0F 6E CA 8D 43 FF 66 0F 62 C1 66 A3 ?? ?? ?? ?? \
+			 66 85 DB 0F 85",
+		),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "get_world_var_cpu",
+		versions: CPU_RANGE,
+		// `get_world_var`'s case 77 (`world.cpu`): `sub esp, 8; push
+		// [world_cpu_value]; push ebx; call make_number_value; add esp, 0Ch;
+		// jmp exit`, 23 bytes. the push alone also fits other number vars, so
+		// the mask starts at the tail of case 78 (`push 27h; push 0; push ebx;
+		// call`), which the compiler lays out right before it. match + 21
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"83 EC 04 6A 27 6A 00 53 E8 ?? ?? ?? ?? 83 C4 0C E9 ?? ?? ?? ?? 83 EC 08 FF 35 ?? ?? \
+			 ?? ?? 53 E8 ?? ?? ?? ?? 83 C4 0C E9",
+		),
+		hops: &[],
+		extract: Extract::Offset(21),
+	},
+	Recipe {
+		name: "get_world_var_map_cpu",
+		versions: CPU_RANGE,
+		// case 315 (`world.map_cpu`), same 23-byte shape as case 77, behind a
+		// `world_dm_format_version > 0x201` check (null below 514). match + 16
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"81 3D ?? ?? ?? ?? 01 02 00 00 0F 86 ?? ?? ?? ?? 83 EC 08 FF 35 ?? ?? ?? ?? 53 E8 ?? \
+			 ?? ?? ?? 83 C4 0C E9",
+		),
+		hops: &[],
+		extract: Extract::Offset(16),
 	},
 ];
 
@@ -3925,6 +4057,31 @@ pub const VERIFY_EXTRA: &[Recipe] = &[
 		extract: Extract::RegMemDisp(RegMemDispSelect::First {
 			base: Register::EAX,
 		}),
+	},
+	// the two world.cpu averages again, from the getter's push instead of
+	// server_tick's store, so verify-recipes fails if a getter site lands on
+	// the wrong case. nothing checks this at runtime
+	Recipe {
+		name: "world_cpu_value_via_getter",
+		versions: CPU_RANGE,
+		anchor: Anchor::From("get_world_var_cpu"),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::FirstAbsMem),
+	},
+	Recipe {
+		name: "world_map_cpu_value_via_getter",
+		versions: CPU_RANGE,
+		anchor: Anchor::From("get_world_var_map_cpu"),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::FirstAbsMem),
+	},
+	// the post-send block loads the pre-send average too
+	Recipe {
+		name: "presend_cpu_average_via_post",
+		versions: CPU_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(7)),
 	},
 ];
 
