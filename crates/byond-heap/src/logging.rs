@@ -91,7 +91,7 @@ fn output_debug_text(debug_text: String) {
 		}
 	}
 	#[cfg(not(windows))]
-	eprintln!("{debug_text}");
+	eprint!("{debug_text}");
 }
 
 struct DebugBuffer {
