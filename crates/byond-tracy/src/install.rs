@@ -61,6 +61,8 @@ unsafe extern "C" {
 
 	static mut byond_tracy_rebalance_strings_original: *const c_void;
 	fn byond_tracy_rebalance_strings_hook();
+	static mut byond_tracy_turf_slot_gc_original: *const c_void;
+	fn byond_tracy_turf_slot_gc_hook();
 }
 
 thread_local! {
@@ -69,7 +71,7 @@ thread_local! {
 	static SKIPPED_HOOKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn verified(recipe: &Recipe, version: u32, build: u32) -> bool {
+pub(crate) fn verified(recipe: &Recipe, version: u32, build: u32) -> bool {
 	recipe
 		.versions
 		.applicability(version, build, SUPPORTED_VERSION)
@@ -170,6 +172,18 @@ fn install_rebalance_strings(module: &Module, build: (u32, u32)) -> Result<RawDe
 		address,
 		byond_tracy_rebalance_strings_hook as *const (),
 		&raw mut byond_tracy_rebalance_strings_original,
+	)
+}
+
+/// Optional for the same reason as the hard-delete zones.
+#[cfg(target_os = "linux")]
+fn install_turf_slot_gc(module: &Module, build: (u32, u32)) -> Result<RawDetour, String> {
+	let address = resolve(module, build, "turf_slot_gc", |_| None)?;
+	detour(
+		"turf_slot_gc",
+		address,
+		byond_tracy_turf_slot_gc_hook as *const (),
+		&raw mut byond_tracy_turf_slot_gc_original,
 	)
 }
 
@@ -295,6 +309,13 @@ pub(crate) fn install() -> Result<(), String> {
 		match install_rebalance_strings(&module, build) {
 			Ok(detour) => detours.push(detour),
 			Err(err) => skipped.push(err),
+		}
+		match install_turf_slot_gc(&module, build) {
+			Ok(detour) => detours.push(detour),
+			Err(err) => skipped.push(err),
+		}
+		if let Err(err) = crate::turf_slots::init(&module, build) {
+			skipped.push(format!("turf slot plots: {err}"));
 		}
 		skipped
 	};

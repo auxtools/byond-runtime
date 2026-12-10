@@ -2247,6 +2247,10 @@ const TRACY_RANGE: VersionRange = VersionRange {
 	max: 1689,
 };
 
+const TURF_SLOT_GC_SIG: &str = "57 56 53 80 7C 24 10 00 0F 84 ?? ?? ?? ?? 8B 1D ?? ?? ?? ?? A1 ?? \
+                                ?? ?? ?? 81 FB FE FF FF 00 0F 86 ?? ?? ?? ?? 83 EC 08 A3 ?? ?? ?? \
+                                ?? 6A 01 53";
+
 /// byond_tracy's hook targets. `exec_proc` lives in [`JIT_CATALOG`].
 pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
@@ -2375,6 +2379,29 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 		),
 		hops: &[],
 		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "turf_slot_gc",
+		versions: TRACY_RANGE,
+		// Frees every turf slot no map cell points at. cdecl, one stack word
+		// (0 from server_tick, 1 from turf_slot_intern), no return value.
+		// The prologue through the slot count test: the three globals it reads
+		// (slot count, current tick, last-GC tick) and the two jump
+		// displacements are wildcarded, and `FE FF FF 00` is the slot limit.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, TURF_SLOT_GC_SIG),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "turf_slot_gc_last_tick",
+		versions: TRACY_RANGE,
+		// The tick of the last real GC run. server_tick calls the function
+		// every tick and it mostly returns at once, so this changing across a
+		// call is how a run is told from a no-op. Operands of the same mask are
+		// slot count=0, current tick=1, and this one, the store, =2.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, TURF_SLOT_GC_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(2)),
 	},
 	Recipe {
 		name: "rebalance_strings",

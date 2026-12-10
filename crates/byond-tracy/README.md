@@ -88,6 +88,7 @@ zone named and the per-proc call counts matching what the DM source calls.
 | Linux map-send phases | Six whole-function detours on Linux 516.1687; see the Linux map-send phases section below |
 | Hard delete (`del()`) | Detours on `erase_ref`, `erase_image_ref` and `scan_mem`; see the hard-delete zones section below |
 | String tree rebuild (Linux) | A detour on `rebalance_strings`; see the string tree rebuild section below |
+| Turf slot GC (Linux) | A detour on `turf_slot_gc`; see the turf slot plots section below |
 | Replay recorder tick and its five phases | The recorder links this crate in, or runs beside another copy of it. It finds `byond_tracy_replay_begin` and `byond_tracy_replay_end` in the loaded modules when a recording starts and opens the zones itself, so load the recorder after byond-tracy. An unknown location number opens nothing, so a newer recorder beside an older profiler is safe |
 | dmeow building a proc, on the game thread | The same `overhead::Span` dmeow already subtracts build time with, so the zone covers exactly what the proc that triggered the build is not billed for: lowering, a build done on the game thread, and installing one a worker finished |
 | dmeow building a proc, on a compile worker | `register_thread` and `ProcCompileZone` in `src/workers.rs`, called from dmeow's `jit::queue::worker_main`. The zone is named after the proc being built, and `emit` / `optimize` / `codegen` nest inside it |
@@ -244,6 +245,48 @@ of one rebuild's time (measured 2026-11-26).
   cheaper rebuild. Installed after tracy, its detour on the same function is
   lost when tracy shuts down.
 
+## Turf slot plots
+
+Linux, 516.1659 to 1689. A turf slot is one record per distinct look a turf has had. Every turf
+change looks its new look up in a hash with a fixed 1024 buckets, and a dead slot stays in its
+chain until `turf_slot_gc` runs, so chains grow over a round and every lookup walks one. In a
+lighting profile that walk was most of an update's time. While a capture records, this profiler
+walks the chains itself and graphs them:
+
+| Plot | Is |
+|---|---|
+| `turf slots` | records in the hash, dead ones included |
+| `turf slot chain median`, `turf slot chain p90` | chain length at the 512th and 921st of the 1024 sorted |
+| `turf slot mean walk` | records a lookup of an existing slot reads, on average |
+| `turf slot sample us` | what the walk itself cost |
+
+- **When it walks:** on the first tick of a capture, every 30 s after that, and one tick after a
+  `turf_slot_gc` run (at most once a second). The walk runs before the `server_tick` zone opens,
+  so `turf slot sample us` is the only place its cost shows.
+- **What a walk costs**, measured on 516.1687 with `test/turf_slots.dm`: 0.4 ms at 20,000 slots,
+  2.3 to 2.7 ms at 60,000, 5.8 to 6.6 ms at 115,000. That is why the interval is 30 s. A fresh
+  MetaStation has about 57,000 slots.
+- **`turf_slot_gc` is a zone** (engine location 22), nested in whatever turf change or tick called
+  it. BYOND calls it every tick and it mostly returns at once, so most of those zones are
+  nanoseconds long and a real run is the long one. The hook counts real runs by watching the tick
+  BYOND stores when one happens: `byond_tracy_status()["turf_slots"]` holds the last sample
+  (`slots`, `median`, `p90`, `max`, `mean_walk`, `sample_us`), `walks` so far and `gc_runs`. The
+  hook never walks the chains from inside the call, because `turf_slot_intern` is still
+  mid-update when it runs.
+- **A count can read one low.** On 516.1687 Linux, a GC run that frees nothing when the table
+  reaches 65,536 entries makes BYOND hand out the end-of-chain id for the next look, and that
+  record never joins a chain. The walk cannot see it, so `turf slots` is one under the true record
+  count from then on (until a reset).
+- **If a chain links to an empty slot**, the walks stop for the rest of the process and one
+  `Warning` message says which bucket.
+- **Optional like the hard-delete zones.** A build whose recipes were not checked, or a function
+  that cannot be found, shows in `byond_tracy_status()["skipped_hooks"]` and costs only that part.
+- **Test:** `test/turf_slots.dme`, built and run in a native WSL folder with `BYOND_TRACY_DLL` set
+  to the built `libbyond_tracy.so`. It gives turfs looks no turf had before and checks the sampled
+  slot count against the number given, then kills about 115,000 looks and checks that the count
+  falls when the GC runs. It needs a 255 x 255 x 3 map and takes a few minutes, since the profiler
+  samples every 30 s. It prints `TURF_SLOTS PASS` or `TURF_SLOTS FAIL: <why>`.
+
 ## Threads
 
 The game thread is thread 1, `Main`. Its events go through the ring above, which
@@ -320,6 +363,9 @@ Two rules the caller owns:
 Names are interned to small ids on this side, so the file carries each name once
 and DM stores nothing. 256 distinct names per process, and 1024 samples waiting
 for the writer at once.
+
+The profiler draws five plots of its own on Linux, from the turf slot hash: see
+[Turf slot plots](#turf-slot-plots).
 
 ## Sections
 

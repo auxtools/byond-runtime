@@ -130,6 +130,7 @@ fn render(events: &[Event], prefix: &str, open: &mut Vec<bool>) -> String {
 					Loc::Engine(EngineLoc::RebalanceStrings) => {
 						Some("rebalance_strings".to_owned())
 					}
+					Loc::Engine(EngineLoc::TurfSlotGc) => Some("turf_slot_gc".to_owned()),
 					Loc::Engine(EngineLoc::ReplayTick) => Some("replay tick".to_owned()),
 					Loc::Engine(EngineLoc::ReplayAtoms) => Some("replay atoms".to_owned()),
 					Loc::Engine(EngineLoc::ReplayTurfs) => Some("replay turfs".to_owned()),

@@ -376,10 +376,13 @@ pub extern "C" fn byond_tracy_stop(_argc: c_int, _argv: *const *const c_char) ->
 // JSON: state ("idle", "armed", "recording", "stopped"), path, clock ("tsc",
 // "os", or null when BYOND_TRACY_CLOCK is bad), stop_reason ("stopped",
 // "shutdown", "writer_error" or null), dropped, ring_capacity and
-// ring_high_water (both in events), writer_error.
+// ring_high_water (both in events), writer_error, skipped_hooks, and on Linux
+// turf_slots: the last turf slot hash sample (slots, median, p90, max,
+// mean_walk, sample_us) plus gc_runs, the turf_slot_gc runs seen so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn byond_tracy_status(_argc: c_int, _argv: *const *const c_char) -> *const c_char {
-	let status = with_capture(|capture| {
+	#[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+	let mut status = with_capture(|capture| {
 		let Some(capture) = capture.as_ref() else {
 			return serde_json::json!({
 				"state": "idle",
@@ -410,6 +413,10 @@ pub extern "C" fn byond_tracy_status(_argc: c_int, _argv: *const *const c_char) 
 			"skipped_hooks": install::skipped_hooks(),
 		})
 	});
+	#[cfg(target_os = "linux")]
+	{
+		status["turf_slots"] = crate::turf_slots::status();
+	}
 	byond_return(status.to_string())
 }
 

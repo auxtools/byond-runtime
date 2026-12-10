@@ -14,6 +14,9 @@ extern "C" {
 	void *byond_tracy_scan_mem_original = nullptr;
 #ifndef _WIN32
 	void *byond_tracy_rebalance_strings_original = nullptr;
+	void *byond_tracy_turf_slot_gc_original = nullptr;
+	uint32_t byond_tracy_turf_slot_gc_tick();
+	void byond_tracy_turf_slot_gc_ran();
 #endif
 }
 
@@ -23,6 +26,7 @@ static const uint32_t LOC_ERASE_IMAGE_REF = 13;
 static const uint32_t LOC_SCAN_MEM = 14;
 #ifndef _WIN32
 static const uint32_t LOC_REBALANCE_STRINGS = 15;
+static const uint32_t LOC_TURF_SLOT_GC = 22;
 #endif
 
 struct EraseZone {
@@ -71,5 +75,21 @@ using RebalanceStringsFn = void (*)();
 extern "C" void byond_tracy_rebalance_strings_hook() {
 	EraseZone zone(LOC_REBALANCE_STRINGS, true);
 	reinterpret_cast<RebalanceStringsFn>(byond_tracy_rebalance_strings_original)();
+}
+
+// cdecl with one stack word, 0 from server_tick and 1 from turf_slot_intern.
+// The original overwrites its own copy of the word before it returns, so this
+// never reads the argument after the call. server_tick calls it every tick and
+// it mostly returns at once, so a run is told by the last-run tick it stores.
+using TurfSlotGcFn = void (*)(uint32_t);
+extern "C" void byond_tracy_turf_slot_gc_hook(uint32_t when) {
+	uint32_t before = byond_tracy_turf_slot_gc_tick();
+	{
+		EraseZone zone(LOC_TURF_SLOT_GC, true);
+		reinterpret_cast<TurfSlotGcFn>(byond_tracy_turf_slot_gc_original)(when);
+	}
+	if (byond_tracy_turf_slot_gc_tick() != before) {
+		byond_tracy_turf_slot_gc_ran();
+	}
 }
 #endif

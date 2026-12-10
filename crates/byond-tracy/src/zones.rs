@@ -50,6 +50,8 @@ pub enum EngineLoc {
 	ScanMem,
 	/// BYOND rebuilding its string tree balanced. Hooked on Linux only.
 	RebalanceStrings,
+	/// BYOND freeing the turf slots nothing points at. Hooked on Linux only.
+	TurfSlotGc,
 	/// The replay recorder's per-tick work and its parts. The recorder is a
 	/// separate library that opens these through `byond_tracy_replay_begin`.
 	ReplayTick,
@@ -345,6 +347,8 @@ impl State {
 			active.try_resume(ts);
 		}
 		active.push(ts, Record::FrameMark);
+		#[cfg(target_os = "linux")]
+		crate::turf_slots::on_tick();
 	}
 }
 

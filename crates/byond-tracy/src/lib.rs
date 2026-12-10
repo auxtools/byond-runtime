@@ -25,6 +25,8 @@ mod split;
 mod test_exports;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
+mod turf_slots;
 mod workers;
 mod writer;
 mod zones;

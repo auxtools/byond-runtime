@@ -376,7 +376,8 @@ pub(crate) extern "C" fn byond_tracy_erase_begin(loc: u32) -> u64 {
 		13 => EngineLoc::EraseImageRef,
 		14 => EngineLoc::ScanMem,
 		15 => EngineLoc::RebalanceStrings,
-		_ => unreachable!("erase wrappers only send engine locations 12 through 15"),
+		22 => EngineLoc::TurfSlotGc,
+		_ => unreachable!("erase wrappers only send engine locations 12 through 15 and 22"),
 	};
 	match begin(Loc::Engine(loc), ZoneKind::Engine) {
 		Token::Off => 0,

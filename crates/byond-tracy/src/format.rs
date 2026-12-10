@@ -266,6 +266,7 @@ impl Records {
 					Loc::Engine(EngineLoc::ReplayVis) => 19,
 					Loc::Engine(EngineLoc::ReplayClients) => 20,
 					Loc::Engine(EngineLoc::ReplayAnimations) => 21,
+					Loc::Engine(EngineLoc::TurfSlotGc) => 22,
 				};
 				let kind = match kind {
 					ZoneKind::Interpreted => 0,
