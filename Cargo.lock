@@ -8,7 +8,7 @@ version = "4.1.1-dev"
 source = "git+https://github.com/auxtools/auxtools?rev=86e5f9efd481f72028fe46a670912b107836ec3d#86e5f9efd481f72028fe46a670912b107836ec3d"
 dependencies = [
  "auxtools-impl",
- "byond-scan",
+ "byond-scan 0.1.0",
  "cc",
  "ctor",
  "inventory",
@@ -42,7 +42,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "byond-catalog"
 version = "0.1.0"
 dependencies = [
- "byond-scan",
+ "byond-scan 0.2.0",
  "goblin",
  "libc",
 ]
@@ -52,7 +52,7 @@ name = "byond-heap"
 version = "0.1.0"
 dependencies = [
  "byond-catalog",
- "byond-scan",
+ "byond-scan 0.2.0",
  "log",
  "parking_lot",
  "serde",
@@ -64,7 +64,7 @@ name = "byond-memprofile"
 version = "0.1.0"
 dependencies = [
  "byond-heap",
- "byond-scan",
+ "byond-scan 0.2.0",
  "parking_lot",
  "rustc-hash",
  "serde",
@@ -83,11 +83,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "byond-scan"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a67f0a896209c5804a8103c30017ffda473765e15d8eee44320846e9a075db35"
+dependencies = [
+ "iced-x86",
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "byond-speedups"
 version = "0.1.0"
 dependencies = [
  "byond-catalog",
- "byond-scan",
+ "byond-scan 0.2.0",
  "iced-x86",
  "libc",
  "parking_lot",
@@ -102,7 +113,7 @@ version = "0.1.0"
 dependencies = [
  "auxtools",
  "byond-catalog",
- "byond-scan",
+ "byond-scan 0.2.0",
  "cc",
  "retour",
  "rtrb",
@@ -116,7 +127,7 @@ name = "byond-world-cpu"
 version = "0.1.0"
 dependencies = [
  "byond-catalog",
- "byond-scan",
+ "byond-scan 0.2.0",
  "libc",
  "region",
 ]

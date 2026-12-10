@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 # Linux only: the patches live behind `target_arch = "x86"` on Linux, and
 # everything else in the crate builds with no dependencies.
 [target.'cfg(target_os = "linux")'.dependencies]
-byond-scan = "0.1"
+byond-scan = "0.2"
 byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-linux"] }
 # Same pin as byond-tracy.
 retour = { version = "=0.4.0-alpha.4", default-features = false }

@@ -14,7 +14,7 @@ catalog-linux = []
 
 [dependencies]
 # the scanner itself lives in its own repo, next to this one
-byond-scan = "0.1"
+byond-scan = "0.2"
 
 [dev-dependencies]
 goblin = { version = "0.10", default-features = false, features = ["std", "elf32", "elf64", "endian_fd"] }

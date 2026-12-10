@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 # Linux only, same versions as byond-speedups so a library that links both gets
 # one copy of each.
 [target.'cfg(target_os = "linux")'.dependencies]
-byond-scan = "0.1"
+byond-scan = "0.2"
 byond-catalog = { path = "../byond-catalog", default-features = false, features = ["catalog-linux"] }
 libc = "0.2"
 region = "3"

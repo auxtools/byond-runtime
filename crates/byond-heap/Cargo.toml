@@ -17,7 +17,7 @@ parking_lot = "0.12"
 # derive here rather than being re-wrapped downstream.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-byond-scan = "0.1"
+byond-scan = "0.2"
 
 # Only the catalog for the platform we're building ships in the consuming
 # cdylib. These must be the *only* byond-catalog dep entries - features union
