@@ -4528,6 +4528,21 @@ pub const EXPECT_LINUX: &[Expect] = &[
 		expected: &[(1687, 0x2ECF70)],
 	},
 	Expect {
+		name: "build_type_proc_name_map",
+		kind: ExpectKind::Rva,
+		expected: &[(1687, 0x2ED010)],
+	},
+	Expect {
+		name: "get_type_proc_name_map",
+		kind: ExpectKind::Rva,
+		expected: &[(1687, 0x2EC7D0)],
+	},
+	Expect {
+		name: "world_free_tables_type_loop",
+		kind: ExpectKind::Rva,
+		expected: &[(1687, 0x336300)],
+	},
+	Expect {
 		name: "turf_var_node_get_or_create",
 		kind: ExpectKind::Rva,
 		expected: &[(1687, 0x2D2BF0)],

@@ -2542,6 +2542,67 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		extract: Extract::Entry,
 	},
 	Recipe {
+		name: "build_type_proc_name_map",
+		versions: SPEEDUPS_RANGE,
+		// dmfast's `procshare` mask, through the `call
+		// merge_parent_type_proc_map` opcode at +0x155. cdecl `(type id)`: puts
+		// the type's own procs in its table, builds the parent's table, merges
+		// it in and sets the built byte. Globals: the type count at +0x0D, the
+		// types at +0x24, the tables at +0x30. The `je` at +0x151 that skips an
+		// empty parent table is wildcarded, since procshare writes over it.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"55 57 56 53 83 EC 1C 8B 44 24 30 3B 05 ?? ?? ?? ?? 73 2A 3D FF FF 00 00 74 23 69 D0 \
+			 94 00 00 00 89 D1 03 0D ?? ?? ?? ?? 89 4C 24 0C 74 0F 8B 15 ?? ?? ?? ?? 8D 2C C2 80 \
+			 7D 06 00 74 0B 83 C4 1C 5B 5E 5F 5D C3 8D 76 00 8B 41 64 3B 05 ?? ?? ?? ?? 0F 83 B3 \
+			 00 00 00 8B 15 ?? ?? ?? ?? 8B 3C 82 85 FF 0F 84 A2 00 00 00 66 83 3F 00 0F 84 98 00 \
+			 00 00 89 6C 24 04 31 DB 8D B4 26 00 00 00 00 90 8B 57 08 0F B7 C3 8B 34 82 3B 35 ?? \
+			 ?? ?? ?? 0F 83 ?? ?? ?? ?? 6B C6 2C 03 05 ?? ?? ?? ?? 83 EC 04 8B 68 04 8B 40 10 89 \
+			 44 24 0C 6A 00 55 FF 74 24 10 E8 ?? ?? ?? ?? 83 C4 10 85 C0 74 3C 83 EC 08 56 50 E8 \
+			 ?? ?? ?? ?? 83 C4 10 3C 01 75 2B 8B 44 24 08 39 C5 74 23 83 EC 04 6A 01 50 FF 74 24 \
+			 10 E8 ?? ?? ?? ?? 83 C4 10 85 C0 74 0D 83 EC 08 56 50 E8 ?? ?? ?? ?? 83 C4 10 83 C3 \
+			 01 66 3B 1F 0F 82 7A FF FF FF 8B 6C 24 04 8B 7C 24 0C 8B 47 04 3D FF FF 00 00 75 10 \
+			 C6 45 06 01 83 C4 1C 5B 5E 5F 5D C3 8D 74 26 00 83 EC 0C 50 E8 ?? ?? ?? ?? 8B 47 04 \
+			 83 C4 10 3B 05 ?? ?? ?? ?? 77 D9 8B 15 ?? ?? ?? ?? 8D 14 C2 85 D2 74 CC 66 83 7A 04 \
+			 00 ?? ?? 89 E8 E8",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "get_type_proc_name_map",
+		versions: SPEEDUPS_RANGE,
+		// The whole function: cdecl `(type id)`, `&tables[id]` or null. The
+		// type count at +0x08, the tables at +0x0F.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"8B 54 24 04 31 C0 39 15 ?? ?? ?? ?? 72 08 A1 ?? ?? ?? ?? 8D 04 D0 C3",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "world_free_tables_type_loop",
+		versions: SPEEDUPS_RANGE,
+		// The loop over types inside `world_free_tables`, dmfast's `procshare`
+		// mask: per type, release each entry's proc ids (`FreeShared` at +0x45)
+		// and free its proc name table (`free` at +0x69). The types at +0x0B,
+		// the tables at +0x16, the type count at +0x8C. The 8 bytes at +0x1D
+		// (`lea ebp,[eax+edi*8] ; cmp word [ebp+4],0`) are wildcarded, since
+		// procshare writes a call over them.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"83 EC 0C 31 DB 8B 44 24 18 03 05 ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 83 C4 \
+			 10 ?? ?? ?? ?? ?? ?? ?? ?? 74 39 8D B4 26 00 00 00 00 66 90 0F B7 C3 83 EC 0C 83 C3 \
+			 01 8D 0C 40 8B 45 00 8D 34 88 FF 76 04 E8 ?? ?? ?? ?? 31 C0 C7 46 04 00 00 00 00 83 \
+			 C4 10 66 89 46 08 66 3B 5D 04 72 D0 83 EC 0C FF 75 00 83 C7 01 E8 ?? ?? ?? ?? 31 C0 \
+			 C7 45 00 00 00 00 00 81 44 24 1C 94 00 00 00 83 C4 10 66 89 45 04 C6 45 06 00 39 3D \
+			 ?? ?? ?? ?? 0F 87",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
 		name: "value_is_true",
 		versions: SPEEDUPS_RANGE,
 		// The whole function, no wildcards: the truth patch rewrites its

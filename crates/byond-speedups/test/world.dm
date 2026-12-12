@@ -17,6 +17,7 @@
 // the `off` run, which has those patches switched off too.
 
 #define DEFAULT_STRING_COUNT 200000
+#define REBOOT_MARKER "speedups_reboot.txt"
 
 /datum/speedups_probe
 	var/stored = 5
@@ -186,9 +187,30 @@
 /world/proc/speedups_world_name()
 	return 7
 
+// For procshare, which keeps only a type's own names in its table: `shared_b`
+// defines nothing, so its table is empty and `c`'s `..()` has to reach `a`
+// through it. `d` inherits `c`'s override and `a`'s other proc without defining
+// either, and adds a verb.
+/datum/speedups_shared_a
+/datum/speedups_shared_a/shared_b
+/datum/speedups_shared_a/shared_b/shared_c
+/datum/speedups_shared_a/shared_b/shared_c/shared_d
+
+/datum/speedups_shared_a/proc/name_10()
+	return 10
+
+/datum/speedups_shared_a/proc/name_11()
+	return 11
+
+/datum/speedups_shared_a/shared_b/shared_c/name_10()
+	return ..() + 100
+
+/datum/speedups_shared_a/shared_b/shared_c/shared_d/verb/name_12()
+	return 12
+
 /proc/speedups_proc_names()
-	var/list/things = list(new /datum/speedups_names_a, new /datum/speedups_names_b, new /datum/speedups_names_a/child, world)
-	var/list/names = list("name_00", "name_01", "name_02", "name_03", "name_04", "name_05", "name_06", "speedups_world_name", "speedups_never_defined")
+	var/list/things = list(new /datum/speedups_names_a, new /datum/speedups_names_b, new /datum/speedups_names_a/child, world, new /datum/speedups_shared_a, new /datum/speedups_shared_a/shared_b, new /datum/speedups_shared_a/shared_b/shared_c, new /datum/speedups_shared_a/shared_b/shared_c/shared_d)
+	var/list/names = list("name_00", "name_01", "name_02", "name_03", "name_04", "name_05", "name_06", "name_10", "name_11", "name_12", "speedups_world_name", "speedups_never_defined")
 	var/list/rows = list()
 	for(var/pass in 1 to 3)
 		for(var/i in 1 to length(things))
@@ -264,6 +286,9 @@
 		world.log << "SPEEDUPS_TEST_RESULT: FAIL 1"
 		del(src)
 		return
+	if(fexists(REBOOT_MARKER))
+		speedups_after_reboot(mode)
+		return
 
 	var/prefix = "zzspeedups_"
 	var/list/held = new
@@ -319,13 +344,13 @@
 		if(mode == "check")
 			failures += speedups_expect(speedups_stat(stats, "loc_list_index_checked") > 0, "no view list scan was checked")
 	if(mode != "off")
-		failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_sites") == 4, "the proc name lookup did not move its 3 calls and 1 jump")
 		// found and absent answers come from a slot, which only exists after a first search
 		for(var/key in list("proc_name_lookup_found", "proc_name_lookup_absent", "proc_name_lookup_searched"))
 			failures += speedups_expect(speedups_stat(stats, key) > 0, "[key] is 0, so that path never ran")
 		failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_mismatched") == 0, "the proc name lookup disagreed with BYOND's")
 		if(mode == "check")
 			failures += speedups_expect(speedups_stat(stats, "proc_name_lookup_checked") > 0, "no proc name lookup was checked")
+	failures += speedups_procshare_stats(mode, stats)
 	failures += speedups_turf_slots()
 	var/rebuilds = speedups_stat(stats, "rebuilds")
 	switch(mode)
@@ -343,5 +368,40 @@
 		else
 			failures += speedups_expect(FALSE, "unknown mode [mode]")
 
+	if(failures)
+		world.log << "SPEEDUPS_TEST_RESULT: FAIL [failures]"
+		del(src)
+		return
+	// A reboot tears every proc name table down and builds them again, which
+	// procshare follows through the builder's merge instead of its install.
+	text2file(md5(proc_names), REBOOT_MARKER)
+	world.log << "SPEEDUPS_TEST_FIRST_BOOT: PASS"
+	world.Reboot()
+
+/proc/speedups_after_reboot(mode)
+	// the file comes back with a line break after it
+	var/before = trimtext(file2text(REBOOT_MARKER))
+	fdel(REBOOT_MARKER)
+	var/proc_names = md5(speedups_proc_names())
+	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
+	world.log << "SPEEDUPS_TEST_REBOOT_STATS: [stats]"
+	var/failures = speedups_expect(proc_names == before, "proc lookups answered differently after the reboot")
+	failures += speedups_procshare_stats(mode, stats)
+	if(mode != "off")
+		failures += speedups_expect(speedups_stat(stats, "procshare_merges") > 0, "no table was merged through procshare after the reboot")
+		failures += speedups_expect(speedups_stat(stats, "procshare_frees") > 0, "the teardown freed no table through procshare")
 	world.log << (failures ? "SPEEDUPS_TEST_RESULT: FAIL [failures]" : "SPEEDUPS_TEST_RESULT: PASS")
-	del(src)
+	del(world)
+
+/proc/speedups_procshare_stats(mode, stats)
+	. = speedups_expect(speedups_stat(stats, "procshare") == (mode == "off" ? 0 : 1), "procshare is not [mode == "off" ? 0 : 1]")
+	if(mode == "off")
+		return
+	. += speedups_expect(speedups_stat(stats, "proc_name_lookup_sites") == 3, "the proc name lookup did not leave procshare its call")
+	. += speedups_expect(speedups_stat(stats, "procshare_dropped") > 0, "procshare dropped no inherited entry")
+	. += speedups_expect(speedups_stat(stats, "procshare_mismatched") == 0, "procshare disagreed with BYOND's table")
+	if(mode == "on")
+		for(var/key in list("procshare_remembered", "procshare_walked"))
+			. += speedups_expect(speedups_stat(stats, key) > 0, "[key] is 0, so that path never ran")
+	else
+		. += speedups_expect(speedups_stat(stats, "procshare_checked") > 0, "no procshare lookup was checked")

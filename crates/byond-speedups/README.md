@@ -16,6 +16,8 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   `turfvar`);
 - a remembered place for each proc name looked up by name, names a type lacks included (dmfast's
   `procname`, which remembers only the names it finds);
+- each type's proc name table cut down to the names it defines, with lookups walking up its
+  parents (dmfast's `procshare`, which dmfast measured at about 475 MB less memory on tgstation);
 - not a speedup: a guard against innocent players being dropped with "Sequence number N
   expected but 42 received" (a rewrite of dmfast's `hubsock` that covers more sites).
 
@@ -362,8 +364,9 @@ BYOND's own logic, rewritten from its disassembly.
 
 BYOND's function keeps its bytes, since our recipes and auxtools find it by them. Its callers
 move: three `call`s and one tail `jmp` (the dispatcher's arm for the world value, tag `0x0E`).
-Each site is checked live before anything is written, and the install refuses if the count of
-either kind differs from 3 and 1 or any site is not stock. Switch:
+With [procshare](#own-proc-name-tables) on, it takes the one call that reads a type's table, and
+this patch moves the other three. Each site is checked live before anything is written, and the
+install refuses if the count of either kind differs from 3 and 1 or any site is not stock. Switch:
 `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`, `on` (also unset), `check` or `off`. `check` also runs BYOND's
 function, answers with its answer, and counts disagreements; the first goes to stderr.
 
@@ -387,6 +390,65 @@ would have resolved before.
   by a run.
 - **Proven in a test world, not a round**, and nothing is measured about what it saves; dmfast
   claims about 4% on proc calls.
+- **Written while the game runs, and not atomically.** Install during init.
+
+## Own proc name tables
+
+When a world loads, BYOND builds a proc name table for every type: the sorted entries
+`lookup_proc_id_in_name_map` searches. Each one holds the type's own proc and verb names merged
+with its parent's whole table, so every table repeats every name its ancestors have. dmfast puts
+that at about 460 MB on tgstation, of which the types' own names are about 2 MB, and measured about
+475 MB less memory with its `procshare` patch.
+
+`src/procshare.rs`, ported from dmfast's `procshare` (BSD-3, notice kept), keeps in each table
+only the entries its parents would not answer the same. The one lookup that reads a type's table
+(the call after `get_type_proc_name_map`) walks up the parents until a table has the name. On the
+game thread the answer, a miss included, goes into a table of 16,384 slots keyed by table, name and
+a counter the teardown bumps; other threads walk.
+
+Why the answers do not change: for a name a type only inherits, BYOND's merge puts in a copy of the
+parent's entry, sharing the same array of proc ids, with the same count and flag (read on 1687).
+A table drops exactly the entries identical to what the walk finds from its parent, so the walk
+answers with an identical entry. Like stock, the walk stops at the first table that has the name,
+even a flagged entry that the caller's flag hides.
+
+It has three things to handle:
+
+- **Install.** DM calls the init after the world has loaded, so every table is already whole. Each
+  one is shrunk in place with libc `realloc` (BYOND grows and frees these arrays with libc), and
+  each dropped entry gives back its share of the proc id array through BYOND's `FreeShared`.
+  dmfast patches before the world loads and does not need this.
+- **A reboot**, which tears every table down and builds them again. The builder's call that merges
+  in the parent's table gets a stand-in holding only the parent's answers for the names the type
+  defines. BYOND's merge handles each name on its own, so this builds the stock entries for those
+  names, `..()` links included, and nothing else. The builder's skip of an empty parent table is
+  overwritten, since an empty table no longer means there is nothing to inherit.
+- **Teardown.** Each table freed bumps the counter, which makes every remembered answer stale. The
+  8 bytes it replaces (`lea ebp,[eax+edi*8] ; cmp word [ebp+4],0`) are redone by a stub on a page
+  built at install, since this library cannot hold the counter's address in its own code.
+
+Nothing else in libbyond reads the tables: on 516.1687 the only references to the global are the
+builder, the getter, the teardown and the loader, and the getter has one caller.
+
+Switch: `BYOND_SPEEDUPS_PROCSHARE`, `on` (also unset), `check` or `off`. `check` leaves BYOND's
+tables whole and builds the shrunk tables as copies beside them, the same way: at install, and
+after each merge on a reboot. Every lookup on the game thread answers from BYOND's table and
+compares with the walk over the copies; the first disagreement goes to stderr.
+
+### What it does not cover
+
+- **The auxtools debugger's hot reload breaks with it on.** Hot reload reads and rewrites these
+  tables directly (`named_procs` and `set_named_procs` in auxtools' `runtime_tables.rs`) and
+  expects them whole: it would see an inherited proc as missing and write a wrong `..()` chain.
+  Set `BYOND_SPEEDUPS_PROCSHARE=off` when hot reloading. Nothing else in our repositories reads them.
+- **Only 516.1687 Linux.** The three recipes are limited to it, and every written range is
+  checked byte for byte before anything is written. No relocation and no outside branch target lies
+  inside one (read in IDA).
+- **`check` mode on a reboot checks the walk, not the stand-in merge.** Its copies are cut from
+  BYOND's whole tables, so the stand-in only runs in `on` mode, where the test world's digest after
+  the reboot is what covers it.
+- **Proven in a test world, not a round.** Nothing is measured here about what it saves; run a
+  first round in `check`.
 - **Written while the game runs, and not atomically.** Install during init.
 
 ## Turf slot probe
@@ -458,7 +520,7 @@ tracy's zone times the cheaper rebuild.
 | `off` | installs nothing |
 
 Anything else is an error, so a typo does not run as `on`. The five map
-switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX` and `BYOND_SPEEDUPS_PROC_NAME_LOOKUP` take the same three values. The other five take
+switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP` and `BYOND_SPEEDUPS_PROCSHARE` take the same three values. The other five take
 `on` (also unset) or `off`, with the same rule.
 
 `byond_speedups_stats` returns one line of `key=value` pairs: `rebuilds`,
@@ -485,12 +547,18 @@ write), `loc_list_index_rebuilds` (times the set was refilled from an array),
 `loc_list_index_other_thread`, `loc_list_index_tracked_grows` (appends that moved the tracked
 array), `loc_list_index_checked` and `loc_list_index_mismatched`, and per scan
 `loc_list_index_<scan>_found` and `_missing`: answers the set gave, in `on` and `check` mode.
-Then `turf_var_tail_insert` (1 when installed). Last, `proc_name_lookup` (1 when installed),
-`proc_name_lookup_sites` (calls and jumps moved, 4), `proc_name_lookup_found`,
+Then `turf_var_tail_insert` (1 when installed). Then `proc_name_lookup` (1 when installed),
+`proc_name_lookup_sites` (calls and jumps moved: 4, or 3 with procshare on), `proc_name_lookup_found`,
 `proc_name_lookup_absent` and `proc_name_lookup_searched` (lookups answered from a slot with the
 name found, from a slot with the name proven missing, and by a search), and in `check` mode
 `proc_name_lookup_checked` and `proc_name_lookup_mismatched`. Lookups in a map with no entries
-count toward `checked` only.
+count toward `checked` only. Last, `procshare` (1 when installed, set after its last write),
+`procshare_dropped` (inherited entries the install removed; in `check` mode, the ones it would
+have), `procshare_entries` (entries in BYOND's type tables now, read from every table),
+`procshare_merges` (merges through the stand-in, one per type with a parent each reboot),
+`procshare_remembered` and `procshare_walked` (lookups answered from a slot, and by a walk),
+`procshare_frees` (tables freed by a teardown) and, in `check` mode, `procshare_checked` and
+`procshare_mismatched`.
 
 byond-re has a bpftrace script that times each rebuild, and it probes the same
 call (`0x2D52AD`). It has not been tried with this patch installed; do not run
@@ -545,12 +613,26 @@ mode with SIGSEGV.
 For the proc name patch the world asks `hascall()` and, where it says yes, `call()` for nine names
 on four values three times over: two types whose proc names interleave, a child that calls `..()`,
 and `world`. Every answer goes into the digest. In `on` and `check` it fails unless the install
-moved 4 sites, the table gave found and absent answers as well as searches, and nothing
+moved its sites (3, with procshare taking the fourth), the table gave found and absent answers as well as searches, and nothing
 disagreed. On 516.1687 (WSL2): 52 found, 58 absent, 37 searched, and `check` compared 7,592
 lookups with none disagreeing (most of them in empty maps, which the first three do not count).
 A separate throwaway world calling `hascall(world, ...)` 1,000 times moved the counters by 999
 found and one search for a proc `world` has, and by 999 absent and one search for one it lacks.
 Dropping either neighbor test from the table's check fails the unit tests.
+
+For procshare the same names are also asked of a chain of four types: `shared_b` defines nothing,
+`shared_c` overrides a proc of `shared_a` with `..()` reaching it through `shared_b`'s empty
+table, and `shared_d` inherits that and adds a verb. Every run then reboots the world once: the
+first boot stores an md5 of every answer, and the second boot asks again after BYOND has torn down
+and rebuilt every table, and fails unless the md5 matches. In `on` and `check` it fails unless
+procshare dropped entries, the proc name lookup left it its call (3 sites), nothing disagreed, the
+remembered and walked paths both ran (`on`) or lookups were compared (`check`), and after the
+reboot tables were merged and freed through it. On 516.1687 (WSL2): 16 of 108 entries dropped,
+92 kept; 31 merges and 37 frees across the reboot; `check` compared 9,054 lookups with none
+disagreeing. Emptying the stand-in fails `on` mode after the reboot, and keeping an override only
+when no ancestor has the name fails it too. The unit test builds a tree's tables the way BYOND's
+merge does, shrinks them with the real code, and checks every lookup and every stand-in against
+the whole tables; walking only the first table fails it.
 
 That world has no client, so for the map patches it only checks that each one
 installs in `on` and `check` and stays out in `off`. `run_map_test.ps1` (pwsh

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MPL-2.0 AND BSD-3-Clause"
 workspace = "../.."
-description = "DreamDaemon speed patches that have nothing to do with compiling procs: string tree rebuild, split value loads, integer truth test, map sending, view and range lists, proc name lookups, plus a guard against sequence error drops"
+description = "DreamDaemon speed patches that have nothing to do with compiling procs: string tree rebuild, split value loads, integer truth test, map sending, view and range lists, proc name lookups, own proc name tables, plus a guard against sequence error drops"
 
 [lib]
 # cdylib is the standalone library for `call_ext`, rlib is what dmeow's

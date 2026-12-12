@@ -2,7 +2,8 @@
 # Builds the cdylib, compiles the DM test world and runs it under DreamDaemon
 # once per mode (off, on, check), then prints each run's stats and timing.
 # `off` also switches the load and truth patches off, and every mode has to
-# print the same SPEEDUPS_TEST_DIGEST line as the first one run.
+# print the same SPEEDUPS_TEST_DIGEST line as the first one run. The world
+# reboots once per run, so the result line comes from its second boot.
 # Linux only, driven from WSL2:
 #
 #   cd crates/byond-speedups && ./run_tests.sh
@@ -97,6 +98,9 @@ for mode in $MODES; do
 	done
 	export BYOND_SPEEDUPS_LOC_LIST_INDEX="$mode"
 	export BYOND_SPEEDUPS_PROC_NAME_LOOKUP="$mode"
+	export BYOND_SPEEDUPS_PROCSHARE="$mode"
+	# the world reboots once and finds this to know it is the second boot
+	rm -f speedups_reboot.txt
 	OUT="$(mktemp)"
 	START_NS="$(date +%s%N)"
 	timeout -s KILL 900 "$DD_PATH" ./speedups-test.dmb 0 -trusted -invisible >"$OUT" 2>&1

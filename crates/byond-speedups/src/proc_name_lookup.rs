@@ -54,9 +54,12 @@
 //! dispatcher's global-proc arm, which passes the caller's own argument slots
 //! on as a tail call.
 
-use crate::code::{
-	CALL, JMP, Mode, byond_module, live, mode, pin_library, pinned_branch_sites, point_call_at,
-	rel32_target, require_checked_build, resolve,
+use crate::{
+	code::{
+		CALL, JMP, Mode, byond_module, live, mode, pin_library, pinned_branch_sites, point_call_at,
+		rel32_target, require_checked_build, resolve,
+	},
+	procshare,
 };
 use byond_catalog::linux::SPEEDUPS_CATALOG;
 use std::{
@@ -69,7 +72,7 @@ use std::{
 };
 
 /// What the lookup returns for a name with no (usable) proc.
-const NONE: u32 = 0xFFFF;
+pub(crate) const NONE: u32 = 0xFFFF;
 
 /// The `call`s and `jmp`s to the lookup, as read on 516.1687.
 const CALLS: usize = 3;
@@ -81,11 +84,12 @@ const SLOT_BITS: u32 = 12;
 /// (one per level of `..()`), and a flag that hides the name from callers that
 /// ask to skip flagged entries.
 #[repr(C)]
-struct Entry {
-	name: u32,
-	overrides: *const u32,
-	override_count: u16,
-	flag: u8,
+#[derive(Clone, Copy)]
+pub(crate) struct Entry {
+	pub(crate) name: u32,
+	pub(crate) overrides: *const u32,
+	pub(crate) override_count: u16,
+	pub(crate) flag: u8,
 }
 
 const _: () = assert!(size_of::<Entry>() == 12);
@@ -125,7 +129,7 @@ type StockLookup = unsafe extern "C" fn(usize, u32, u32, u32) -> u32;
 
 /// Counts without a locked add on every proc call by name. DM runs on one
 /// thread, and a count lost to a race is only a stat.
-fn bump(counter: &AtomicU64) {
+pub(crate) fn bump(counter: &AtomicU64) {
 	counter.store(counter.load(Relaxed).wrapping_add(1), Relaxed);
 }
 
@@ -157,7 +161,7 @@ fn judge(entries: &[Entry], name: u32, index: usize) -> Spot {
 ///
 /// # Safety
 /// `entry` belongs to a live map.
-unsafe fn answer(entry: &Entry, depth: u32, flag: u32) -> u32 {
+pub(crate) unsafe fn answer(entry: &Entry, depth: u32, flag: u32) -> u32 {
 	let (depth, flag) = (usize::from(depth as u8), flag as u8);
 	if (entry.flag != 0 && flag != 0) || depth >= usize::from(entry.override_count) {
 		return NONE;
@@ -251,6 +255,10 @@ pub fn install() -> Result<(), String> {
 	for (opcode, pinned, kind) in [(CALL, CALLS, "call"), (JMP, JUMPS, "jmp")] {
 		let what = format!("{PATCH} `{kind}`");
 		for site in pinned_branch_sites(&module, opcode, stock, pinned, &what)? {
+			// procshare answers lookups in a type's table itself
+			if procshare::lookup_site() == Some(site) {
+				continue;
+			}
 			if live(site, 1)[0] != opcode || rel32_target(site) != stock {
 				return Err(format!(
 					"{what} at {site:#x} is not BYOND's stock code (already patched by something \
