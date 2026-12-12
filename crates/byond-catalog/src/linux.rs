@@ -2650,6 +2650,26 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		extract: Extract::Entry,
 	},
 	Recipe {
+		name: "dmgraphic_assign_frame_loop",
+		versions: SPEEDUPS_RANGE,
+		// The frame copy loop inside `DMGraphic::operator=`, from the block
+		// that takes the source frame's pixel holder (+0) through the loop head
+		// (+0x3D), the `DMFrameBase()` call (+0x5E) and the holder compare
+		// (+0x7C). Only the `new` and constructor displacements are wildcarded:
+		// the patch rewrites +0x5B..+0x7E and jumps back to +0, so it matches
+		// stock code only.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"8B 06 89 03 83 40 1C 01 8B 46 08 89 43 08 8B 46 04 89 43 04 0F B6 46 10 88 43 10 84 \
+			 C0 74 06 8B 46 0C 89 43 0C 8B 45 08 8B 4D E4 83 C7 01 8B 00 89 1C 08 8B 45 08 8B 58 \
+			 04 39 FB 7E 7B 83 EC 0C 6A 20 E8 ?? ?? ?? ?? 89 C3 8D 04 BD 00 00 00 00 89 45 E4 8B \
+			 45 0C 8B 00 8B 34 B8 89 1C 24 E8 ?? ?? ?? ?? 83 C4 10 39 DE 74 BB D9 46 1C F3 0F 7E \
+			 46 14 66 0F D6 43 14 D9 5B 1C 39 F3 74 A7",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
 		name: "client_atom_nodes_clear_seen",
 		versions: SPEEDUPS_RANGE,
 		// The whole function, no wildcards: dmfast's `seenclear` mask. The

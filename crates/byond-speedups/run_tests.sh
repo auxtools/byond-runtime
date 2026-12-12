@@ -92,6 +92,7 @@ for mode in $MODES; do
 	export BYOND_SPEEDUPS_INTEGER_TRUTH_TEST="$other_patches"
 	export BYOND_SPEEDUPS_HUB_SOCKET_GUARD="$other_patches"
 	export BYOND_SPEEDUPS_TURF_VAR_TAIL_INSERT="$other_patches"
+	export BYOND_SPEEDUPS_ICON_FRAME_SHARE="$other_patches"
 	# no client connects here, so this only shows the map patches install
 	for patch in SEEN_SWEEP UNCHANGED_CHECK WALK_STARTS TURF_PREFETCH MESSAGE_POOL_REUSE; do
 		export "BYOND_SPEEDUPS_MAP_$patch=$mode"

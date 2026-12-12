@@ -14,6 +14,8 @@
 //!   (`proc_name_lookup`);
 //! - each type's proc name table cut down to the names it defines, with lookups
 //!   walking up its parents (`procshare`);
+//! - icon copies that share each source frame's pixels without first making and
+//!   freeing a zeroed buffer per frame (`icon_frame_share`);
 //! - not a speedup: a guard that stops a stale player connection from taking
 //!   over the hub connection's socket, which drops other players with a
 //!   sequence number error (`hub_socket_guard`).
@@ -35,6 +37,8 @@ use std::{
 mod code;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod hub_socket_guard;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod icon_frame_share;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod integer_truth_test;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
@@ -71,6 +75,7 @@ fn install_all() -> Result<(), String> {
 		hub_socket_guard::install(),
 		loc_list_index::install(),
 		turf_var_tail_insert::install(),
+		icon_frame_share::install(),
 		// before proc_name_lookup, which leaves it the call it takes
 		procshare::install(),
 		proc_name_lookup::install(),
@@ -113,7 +118,7 @@ fn byond_return(text: String) -> *const c_char {
 fn summary() -> String {
 	#[cfg(all(target_os = "linux", target_arch = "x86"))]
 	return format!(
-		"{} {} {} {} {} {} {} {} {}",
+		"{} {} {} {} {} {} {} {} {} {}",
 		string_rebuild::summary(),
 		split_value_loads::summary(),
 		integer_truth_test::summary(),
@@ -121,6 +126,7 @@ fn summary() -> String {
 		hub_socket_guard::summary(),
 		loc_list_index::summary(),
 		turf_var_tail_insert::summary(),
+		icon_frame_share::summary(),
 		proc_name_lookup::summary(),
 		procshare::summary()
 	);

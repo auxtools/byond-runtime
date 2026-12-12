@@ -18,6 +18,8 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   `procname`, which remembers only the names it finds);
 - each type's proc name table cut down to the names it defines, with lookups walking up its
   parents (dmfast's `procshare`, which dmfast measured at about 475 MB less memory on tgstation);
+- icon copies that share each source frame's pixels without first making and freeing a zeroed
+  buffer per frame (dmfast's `iconcopy`, here with no call or stub left in the loop);
 - not a speedup: a guard against innocent players being dropped with "Sequence number N
   expected but 42 received" (a rewrite of dmfast's `hubsock` that covers more sites).
 
@@ -337,6 +339,37 @@ unset) or `off`.
 - **Proven in a test world, not a round.** The digest in [Testing](#testing) covers a map that grows and
   has its chains rebuilt.
 
+## Icon copies
+
+Copying an icon (`icon(I, state)`, `new /icon(I)`, everything a flattening helper like
+`getFlatIcon` does) runs `DMGraphic::operator=`, which copies the source's frames one at a time.
+For each new frame, stock calls `DMFrameBase()`, which makes a pixel holder with a zeroed buffer of
+the world's icon size (`new` plus `calloc`). A few instructions later the loop sees the frame's
+holder is not the source frame's, drops it (`free`, `delete`), and takes the source's instead,
+adding one to its count.
+
+`src/icon_frame_share.rs`, ported from dmfast's `iconcopy` (BSD-3, notice kept), rewrites 35 bytes
+of that loop in place: the constructor call and the holder compare become the same copy of the
+frame's `+14h..+1Ch` fields, byte for byte, and a short jump to the loop's own block that takes the
+source's holder. No call and no stub run. dmfast instead points the call at a function that builds
+the frame on the source's holder and still runs the compare.
+
+Why the frame ends up exactly as stock leaves it: the constructor writes only the frame's holder,
+`+4`, `+8` and `+10h`, and its own new holder. The block the jump goes to overwrites those four
+fields from the source, and the new holder was freed unseen. Neither skipped compare can be true,
+since the new frame comes fresh from `new`. Read in IDA on 1687. dmfast claims `getFlatIcon` about
+2.5 to 2.7 times faster; nothing is measured here. Switch: `BYOND_SPEEDUPS_ICON_FRAME_SHARE`, `on`
+(also unset) or `off`.
+
+### What it does not cover
+
+- **Only 516.1687 Linux.** The recipe matches the whole loop body from the block the jump goes to
+  through the holder compare, so the jump distance holds or the patch refuses. The same mask is
+  unique on every local Linux build from 516.1664 to 516.1689 and missing on 516.1659, but only
+  1687's code was read.
+- **Written while the game runs, and not atomically.** Install during init.
+- **Proven in a test world, not a round.**
+
 ## Proc name lookups
 
 Calling a proc by name (`call(x, "f")()`, `hascall()`, a proc of `world`, the `operator""()` that
@@ -520,7 +553,7 @@ tracy's zone times the cheaper rebuild.
 | `off` | installs nothing |
 
 Anything else is an error, so a typo does not run as `on`. The five map
-switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP` and `BYOND_SPEEDUPS_PROCSHARE` take the same three values. The other five take
+switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP` and `BYOND_SPEEDUPS_PROCSHARE` take the same three values. The other six take
 `on` (also unset) or `off`, with the same rule.
 
 `byond_speedups_stats` returns one line of `key=value` pairs: `rebuilds`,
@@ -547,7 +580,7 @@ write), `loc_list_index_rebuilds` (times the set was refilled from an array),
 `loc_list_index_other_thread`, `loc_list_index_tracked_grows` (appends that moved the tracked
 array), `loc_list_index_checked` and `loc_list_index_mismatched`, and per scan
 `loc_list_index_<scan>_found` and `_missing`: answers the set gave, in `on` and `check` mode.
-Then `turf_var_tail_insert` (1 when installed). Then `proc_name_lookup` (1 when installed),
+Then `turf_var_tail_insert` and `icon_frame_share` (1 when installed). Then `proc_name_lookup` (1 when installed),
 `proc_name_lookup_sites` (calls and jumps moved: 4, or 3 with procshare on), `proc_name_lookup_found`,
 `proc_name_lookup_absent` and `proc_name_lookup_searched` (lookups answered from a slot with the
 name found, from a slot with the name proven missing, and by a search), and in `check` mode
@@ -609,6 +642,13 @@ so chains hold several records, and the growth relinks every chain), sets a var 
 and after, changes a band of old ones, and reads all 5,766 back. The count and an md5 of the reads go
 into the digest. Writing the wrong offset into the rewritten loop (`lea esi,[eax+8]`) crashes `on`
 mode with SIGSEGV.
+
+For the icon patch the world builds an icon from `test/speedups.dmi` (one 32x32 state; DM cannot
+draw on a blank icon) with three states, four dirs and two frames each, and copies every state, dir
+and frame back out. It draws on one copy and fails unless that copy changed while a fresh copy and
+the source did not, then copies the whole icon and inserts a state into the copy. An md5 of the
+pixels goes into the digest. Pointing the rewrite's jump 8 bytes too far, past where the frame takes
+the source's holder, crashes `on` mode with SIGSEGV in `drawBoxIcon`.
 
 For the proc name patch the world asks `hascall()` and, where it says yes, `call()` for nine names
 on four values three times over: two types whose proc names interleave, a child that calls `..()`,

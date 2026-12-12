@@ -4548,6 +4548,11 @@ pub const EXPECT_LINUX: &[Expect] = &[
 		expected: &[(1687, 0x2D2BF0)],
 	},
 	Expect {
+		name: "dmgraphic_assign_frame_loop",
+		kind: ExpectKind::Rva,
+		expected: &[(1687, 0x56BCC8)],
+	},
+	Expect {
 		name: "turf_slot_intern_hash",
 		kind: ExpectKind::Rva,
 		expected: &[

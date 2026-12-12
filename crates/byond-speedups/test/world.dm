@@ -11,9 +11,9 @@
 // BYOND_SPEEDUPS_STRING_REBUILD picks the mode (on, check, off), the same as
 // for the library. SPEEDUPS_TEST_STRINGS sets how many strings to make.
 //
-// The load, truth and turf var patches return nothing to compare, so the world
-// prints a digest of ref counts, var reads, truth answers and turf var reads
-// that runs through the patched code. run_tests.sh fails unless every mode prints the same digest as
+// The load, truth, turf var and icon patches return nothing to compare, so the
+// world prints a digest of ref counts, var reads, truth answers, turf var reads
+// and icon copy pixels that runs through the patched code. run_tests.sh fails unless every mode prints the same digest as
 // the `off` run, which has those patches switched off too.
 
 #define DEFAULT_STRING_COUNT 200000
@@ -152,6 +152,41 @@
 	for(var/turf/T in block(locate(1, 1, 1), locate(TURF_MAP_SIZE, TURF_MAP_SIZE, 6)))
 		marks += T.speedups_mark
 	return "turfs [length(marks)] [md5(jointext(marks, ","))]"
+
+// Icon copies, which go through the frame loop the icon frame share patch
+// rewrites. An icon with three states, four dirs and two frames each, built from
+// speedups.dmi at run time (DM cannot draw on a blank icon), then every state and
+// dir drawn out of it, a drawn copy that must change while a fresh copy and the
+// source stay put, and a whole-icon copy with a state inserted.
+/proc/speedups_icon_pixels(icon/I)
+	var/list/pixels = list()
+	for(var/y = 1, y <= I.Height(), y += 3)
+		for(var/x = 1, x <= I.Width(), x += 3)
+			pixels += "[I.GetPixel(x, y)]"
+	return md5(jointext(pixels, ","))
+
+/proc/speedups_icon_copies()
+	var/list/dirs = list(SOUTH, NORTH, EAST, WEST)
+	var/icon/built = new('speedups.dmi')
+	for(var/s in 1 to 3)
+		for(var/d in dirs)
+			for(var/f in 1 to 2)
+				var/icon/frame = new('speedups.dmi', "base")
+				frame.DrawBox(rgb(s * 60, d * 10, f * 100), s, d, s + f * 4, d + 8)
+				built.Insert(frame, "s[s]", d, f)
+	var/list/rows = list()
+	for(var/s in icon_states(built))
+		for(var/d in dirs)
+			for(var/f in 1 to 2)
+				rows += speedups_icon_pixels(icon(built, s, d, f))
+	var/icon/drawn = icon(built, "s2", EAST)
+	var/before = speedups_icon_pixels(drawn)
+	drawn.DrawBox("#ff00ff", 1, 1, 32, 32)
+	rows += "drawn changed=[speedups_icon_pixels(drawn) != before] fresh same=[speedups_icon_pixels(icon(built, "s2", EAST)) == before]"
+	var/icon/whole = new(built)
+	whole.Insert(icon(built, "s1", NORTH, 2), "added")
+	rows += "whole [length(icon_states(built))] [length(icon_states(whole))] [speedups_icon_pixels(icon(whole, "added"))] [speedups_icon_pixels(icon(built, "s3", WEST, 2))]"
+	return "icons [length(rows)] [md5(jointext(rows, ";"))] [rows[length(rows) - 1]]"
 
 // Proc lookups by name. The two types' proc names interleave, so (if string ids
 // follow the order names first appear in) each type's map lacks names at the
@@ -304,19 +339,21 @@
 	var/views = speedups_views()
 	var/turf_vars = speedups_turf_vars()
 	var/proc_names = speedups_proc_names()
+	var/icons = speedups_icon_copies()
 
 	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
 	world.log << "SPEEDUPS_TEST_MODE: [mode]"
 	world.log << "SPEEDUPS_TEST_STATS: [stats]"
 	world.log << "SPEEDUPS_TEST_LOOKUPS: [count] strings, [misses] not found again"
-	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names]"
+	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons]"
 
 	var/failures = 0
 	failures += speedups_expect(misses == 0, "[misses] of [count] strings were not found again")
+	failures += speedups_expect(findtext(icons, "drawn changed=1 fresh same=1"), "drawing on an icon copy reached its source or did nothing: [icons]")
 	var/inf = speedups_infinity()
 	var/nan = inf - inf
 	failures += speedups_expect(nan != nan, "the NaN row of the digest is not a NaN")
-	var/patched = list("refcount_split_loads_inc_calls", "refcount_split_loads_dec_calls", "var_read_split_loads_calls", "integer_truth_test", "hub_socket_guard", "hub_socket_guard_sites", "turf_var_tail_insert", "proc_name_lookup", "proc_name_lookup_sites")
+	var/patched = list("refcount_split_loads_inc_calls", "refcount_split_loads_dec_calls", "var_read_split_loads_calls", "integer_truth_test", "hub_socket_guard", "hub_socket_guard_sites", "turf_var_tail_insert", "icon_frame_share", "proc_name_lookup", "proc_name_lookup_sites")
 	for(var/key in patched)
 		if(mode == "off")
 			failures += speedups_expect(speedups_stat(stats, key) == 0, "[key] is not 0 with the patches off")
