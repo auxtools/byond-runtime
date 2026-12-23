@@ -3,9 +3,10 @@
 //! State matching, frame resizing, clipping, and dispatch for `/icon/Blend`.
 
 use super::{
-	CLONES_SKIPPED, COL_HITS, ColMode, DmFrame, DmGraphic, DmIcon, FRAMES_BLENDED, Globals,
-	ICON_HITS, IconMode, SORTS_SKIPPED, pixels,
+	CLONES_SKIPPED, COL_HITS, ColMode, DmGraphic, DmIcon, FRAMES_BLENDED, Globals, ICON_HITS,
+	IconMode, SORTS_SKIPPED, pixels,
 };
+use crate::patches::icon_extract::is_graphic_sorted;
 use rustc_hash::FxHashMap;
 use std::{ffi::CStr, ptr, slice, sync::atomic::Ordering::Relaxed};
 
@@ -21,33 +22,6 @@ unsafe fn graphic_name_bytes<'a>(g: *const DmGraphic) -> &'a [u8] {
 			CStr::from_ptr(ptr).to_bytes()
 		}
 	}
-}
-
-/// Checks `DMGraphic::sort`'s exact frame order: in-bounds frames (`frame <
-/// frame_count && dir < dirs`) before out-of-bounds, then `(frame, dir)`
-/// ascending.
-#[inline]
-unsafe fn is_graphic_sorted(g: &DmGraphic) -> bool {
-	if g.num_frames <= 1 {
-		return true;
-	}
-	let dirs = g.dirs;
-	let frame_count = g.frame_count;
-	// SAFETY: `g.frames` holds `g.num_frames` live `DMFrame*` pointers.
-	let frames = unsafe { slice::from_raw_parts(g.frames, g.num_frames as usize) };
-	let key = |f: &DmFrame| {
-		let oob = f.frame >= frame_count || f.dir >= dirs;
-		(oob, f.frame, f.dir)
-	};
-	let mut prev = key(unsafe { &*frames[0] });
-	for &fp in &frames[1..] {
-		let cur = key(unsafe { &*fp });
-		if cur < prev {
-			return false;
-		}
-		prev = cur;
-	}
-	true
 }
 
 #[inline]
@@ -169,6 +143,9 @@ unsafe fn expand_graphic_if_needed(globals: &Globals, dg: *mut DmGraphic, sg: *c
 		let dirs = (*dg).dirs;
 		let frames = (*dg).frame_count;
 		let frame_ptrs = (*dg).frames;
+		if frame_ptrs.is_null() {
+			return;
+		}
 
 		if old_frames > 0 && old_dirs < dirs {
 			for f in 0..old_frames {
@@ -219,7 +196,7 @@ pub(super) unsafe fn blend_icon_icon(
 	unsafe {
 		let dst_n = (*dst).num_graphics;
 		let src_n = (*src).num_graphics;
-		if dst_n <= 0 || src_n <= 0 {
+		if dst_n <= 0 || src_n <= 0 || (*dst).graphics.is_null() || (*src).graphics.is_null() {
 			return 1;
 		}
 		let dst_graphics = slice::from_raw_parts((*dst).graphics, dst_n as usize);
@@ -232,22 +209,36 @@ pub(super) unsafe fn blend_icon_icon(
 			matches!(mode, IconMode::Overlay | IconMode::Underlay | IconMode::Or);
 
 		for &dg in dst_graphics {
+			if dg.is_null() {
+				continue;
+			}
 			ensure_sorted(globals, dg);
 			let dst_name = graphic_name_bytes(dg);
 			let dst_move = (*dg).flags & 2;
 			let sg = lookup.find(globals, dst_name, dst_move);
+			if sg.is_null() {
+				continue;
+			}
 
 			expand_graphic_if_needed(globals, dg, sg);
 
 			let d_frames = (*dg).frame_count;
 			let d_dirs = (*dg).dirs;
-			if d_frames <= 0 || d_dirs <= 0 {
-				continue;
-			}
 			let s_frames = (*sg).frame_count;
 			let s_dirs = (*sg).dirs;
 			let d_arr = (*dg).frames;
 			let s_arr = (*sg).frames;
+			if d_frames <= 0
+				|| d_dirs <= 0
+				|| s_frames <= 0
+				|| s_dirs <= 0
+				|| d_arr.is_null()
+				|| s_arr.is_null()
+				|| d_frames.saturating_mul(d_dirs) > (*dg).num_frames
+				|| s_frames.saturating_mul(s_dirs) > (*sg).num_frames
+			{
+				continue;
+			}
 
 			let mut sf_cursor = 0;
 			for f_idx in 0..d_frames {
@@ -264,9 +255,19 @@ pub(super) unsafe fn blend_icon_icon(
 					let sd_idx = if d_idx < s_dirs { d_idx } else { 0 };
 					let dst_frame = *d_arr.add((f_idx * d_dirs + d_idx) as usize);
 					let src_frame = *s_arr.add((sf_idx * s_dirs + sd_idx) as usize);
-
-					let dst_bits_ro = &*(*dst_frame).pixbits;
-					let src_bits = &*(*src_frame).pixbits;
+					if dst_frame.is_null() || src_frame.is_null() {
+						continue;
+					}
+					let dst_bits_ptr = (*dst_frame).pixbits;
+					let src_bits_ptr = (*src_frame).pixbits;
+					if dst_bits_ptr.is_null() || src_bits_ptr.is_null() {
+						continue;
+					}
+					let dst_bits_ro = &*dst_bits_ptr;
+					let src_bits = &*src_bits_ptr;
+					if src_bits.pixels.is_null() {
+						continue;
+					}
 					let dst_w = dst_bits_ro.width;
 					let dst_h = dst_bits_ro.height;
 					let src_w = src_bits.width;
@@ -328,8 +329,16 @@ pub(super) unsafe fn blend_icon_icon(
 					}
 
 					let cloned = (globals.pixbits_clone)(ptr::addr_of_mut!((*dst_frame).pixbits));
-					let dst_bits = &*(*cloned);
-					let src_bits_after = &*(*src_frame).pixbits;
+					let dst_bits_ptr = *cloned;
+					let src_bits_ptr = (*src_frame).pixbits;
+					if dst_bits_ptr.is_null() || src_bits_ptr.is_null() {
+						continue;
+					}
+					let dst_bits = &*dst_bits_ptr;
+					let src_bits_after = &*src_bits_ptr;
+					if dst_bits.pixels.is_null() || src_bits_after.pixels.is_null() {
+						continue;
+					}
 					let dst_ptr = dst_bits.pixels.add((dst_y * dst_w + dst_x) as usize);
 					let src_ptr = src_bits_after.pixels.add((src_y * src_w + src_x) as usize);
 
@@ -388,7 +397,7 @@ pub(super) unsafe fn blend_icon_col(
 	// SAFETY: `dst` is a non-null `DMIcon` pointer passed by BYOND.
 	unsafe {
 		let num_graphics = (*dst).num_graphics;
-		if num_graphics <= 0 {
+		if num_graphics <= 0 || (*dst).graphics.is_null() {
 			return 1;
 		}
 		let graphics = slice::from_raw_parts((*dst).graphics, num_graphics as usize);
@@ -396,18 +405,27 @@ pub(super) unsafe fn blend_icon_col(
 			a == 0 && matches!(mode, ColMode::Add | ColMode::Sub | ColMode::Mult);
 
 		for &gr in graphics {
+			if gr.is_null() {
+				continue;
+			}
 			let num_frames = (*gr).num_frames;
-			if num_frames <= 0 {
+			if num_frames <= 0 || (*gr).frames.is_null() {
 				continue;
 			}
 			let frames = slice::from_raw_parts((*gr).frames, num_frames as usize);
 			for &frame in frames {
+				if frame.is_null() {
+					continue;
+				}
 				if clear_on_zero_alpha {
 					(globals.pixbits_clear)(ptr::addr_of_mut!((*frame).pixbits));
 					FRAMES_BLENDED.fetch_add(1, Relaxed);
 					continue;
 				}
 				let cloned = (globals.pixbits_clone)(ptr::addr_of_mut!((*frame).pixbits));
+				if (*cloned).is_null() {
+					continue;
+				}
 				let bits = &*(*cloned);
 				let count = bits.pixel_count;
 				if count <= 0 || bits.pixels.is_null() {
@@ -419,5 +437,128 @@ pub(super) unsafe fn blend_icon_col(
 			}
 		}
 		1
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{DmGraphic, DmIcon, Globals, IconMode, blend_icon_icon};
+	use crate::{
+		code::Mode,
+		patches::icon_blend::{DmFrame, PixBits},
+	};
+	use std::ptr;
+
+	unsafe extern "C" fn stub_sort(_: *mut DmGraphic) -> i32 {
+		0
+	}
+	unsafe extern "C" fn stub_resize(_: *mut DmGraphic, _: i32, _: i32, _: i8) -> i32 {
+		0
+	}
+	unsafe extern "C" fn stub_assign(dst: *mut DmFrame, _: *const DmFrame) -> *mut DmFrame {
+		dst
+	}
+	unsafe extern "C" fn stub_clone(pb: *mut *mut PixBits) -> *mut *mut PixBits {
+		pb
+	}
+	unsafe extern "C" fn stub_clear(_: *mut *mut PixBits) -> *mut u8 {
+		ptr::null_mut()
+	}
+	unsafe extern "C" fn stub_copy_ctor(_: *mut DmIcon, _: *const DmIcon) {}
+	unsafe extern "C" fn stub_dtor(_: *mut DmIcon) {}
+
+	fn dummy_globals() -> Globals {
+		Globals {
+			mode: Mode::On,
+			graphic_sort: stub_sort,
+			graphic_resize: stub_resize,
+			frame_assign: stub_assign,
+			pixbits_clone: stub_clone,
+			pixbits_clear: stub_clear,
+			icon_copy_ctor: stub_copy_ctor,
+			icon_dtor: stub_dtor,
+		}
+	}
+
+	#[test]
+	fn blend_icon_icon_skips_empty_source_state_without_crashing() {
+		let g = dummy_globals();
+		let mut dst_px = [0xFF00_00FFu32; 4];
+		let mut dst_pb = PixBits {
+			pixels: dst_px.as_mut_ptr(),
+			width: 2,
+			height: 2,
+			pixel_count: 4,
+			bounds_lo: 0,
+			bounds_hi: 0,
+			has_bounds: 0,
+			_pad: [0; 3],
+			refcount: 1,
+		};
+		let mut dst_frame = DmFrame {
+			pixbits: &mut dst_pb,
+			hotspot: -1,
+			unk8: 0,
+			unk_c: 0,
+			has_unk_c: 0,
+			_pad: [0; 3],
+			dir: 0,
+			frame: 0,
+			delay: 1.0,
+		};
+		let mut dst_frames = [&mut dst_frame as *mut DmFrame];
+		let mut dst_gr = DmGraphic {
+			frames: dst_frames.as_mut_ptr(),
+			num_frames: 1,
+			dirs: 1,
+			frame_count: 1,
+			flags: 0,
+			_pad: [0; 3],
+			name: ptr::null_mut(),
+			loop_count: 0,
+			index: 0,
+		};
+		let mut dst_graphics = [&mut dst_gr as *mut DmGraphic];
+		let mut dst_icon = DmIcon {
+			icon_type: 1,
+			has_size_flag: 1,
+			unk5: 0,
+			_pad: [0; 2],
+			graphics: dst_graphics.as_mut_ptr(),
+			num_graphics: 1,
+			tile_width: 2,
+			tile_height: 2,
+			refcount: 1,
+		};
+
+		// Empty source graphic: 0 frames, null `frames` pointer.
+		let mut src_gr = DmGraphic {
+			frames: ptr::null_mut(),
+			num_frames: 0,
+			dirs: 0,
+			frame_count: 0,
+			flags: 0,
+			_pad: [0; 3],
+			name: ptr::null_mut(),
+			loop_count: 0,
+			index: 0,
+		};
+		let mut src_graphics = [&mut src_gr as *mut DmGraphic];
+		let mut src_icon = DmIcon {
+			icon_type: 1,
+			has_size_flag: 1,
+			unk5: 0,
+			_pad: [0; 2],
+			graphics: src_graphics.as_mut_ptr(),
+			num_graphics: 1,
+			tile_width: 2,
+			tile_height: 2,
+			refcount: 1,
+		};
+
+		let ret =
+			unsafe { blend_icon_icon(&g, &mut dst_icon, &mut src_icon, IconMode::Overlay, 1, 1) };
+		assert_eq!(ret, 1);
+		assert_eq!(dst_px, [0xFF00_00FFu32; 4]);
 	}
 }

@@ -44,6 +44,45 @@ const SET_REMOVE_ENTRY_MASK: &str = "56 53 83 EC 44 8B 74 24 50";
 const SET_TAKE_ENTRY_MASK: &str = "56 53 83 EC 34 8B 74 24 40";
 const SET_CLEAR_ENTRY_MASK: &str = "55 57 56 53 83 EC 2C 8B 74 24 40";
 
+/// Builds the `image_notify_clients + 0x0A` stub on `stubs` and returns its
+/// entry address.
+///
+/// Aligns `esp` to 16 bytes before calling `hook` (SysV i386 ABI requires
+/// `esp % 16 == 12` at callee entry, because `image_send_to_client` and its
+/// callees emit aligned `movaps` stack spills).
+fn build_image_notify_stub(
+	stubs: &mut StubPage,
+	hook: usize,
+	epilogue_addr: usize,
+	resume_addr: usize,
+) -> usize {
+	//   push ebp
+	//   mov ebp, esp
+	//   and esp, -16             ; esp % 16 == 0
+	//   sub esp, 12              ; esp % 16 == 4
+	//   push ebx                 ; esp % 16 == 0 (arg0 = image_id)
+	//   mov eax, hook
+	//   call eax                 ; callee enters with esp % 16 == 12
+	//   mov esp, ebp
+	//   pop ebp
+	//   test eax, eax
+	//   jz +5                    ; 0 -> run stock (`Mode::Check`)
+	//   jmp epilogue             ; 1 -> handled (`Mode::On`)
+	//   <original 7 bytes>
+	//   jmp resume
+	let hook_addr = (hook as u32).to_le_bytes();
+	let stub_start = stubs.push_code(&[
+		&[
+			0x55, 0x89, 0xE5, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x0C, 0x53, 0xB8,
+		],
+		&hook_addr,
+		&[0xFF, 0xD0, 0x89, 0xEC, 0x5D, 0x85, 0xC0, 0x74, 0x05],
+	]);
+	let _ = stubs.push(&[], epilogue_addr);
+	let _ = stubs.push(&[&IMAGE_NOTIFY_PATCH_BYTES], resume_addr);
+	stub_start
+}
+
 /// Installs the `client.screen` / `client.images` reverse index.
 pub fn install(ctx: &InstallCtx) -> Result<(), String> {
 	let selected = mode("BYOND_SPEEDUPS_CLIENT_NOTIFY")?;
@@ -166,25 +205,16 @@ pub fn install(ctx: &InstallCtx) -> Result<(), String> {
 			.seed_all(g)
 	};
 
-	// Build the `image_notify_clients + 0x0A` stub before patching any code:
-	//   push ebx
-	//   mov eax, hook_image_notify
-	//   call eax
-	//   add esp, 4
-	//   test eax, eax
-	//   jz +5                    ; 0 -> run stock (`Mode::Check`)
-	//   jmp epilogue             ; 1 -> handled (`Mode::On`)
-	//   <original 7 bytes>
-	//   jmp resume
+	// Build the `image_notify_clients + 0x0A` stub before patching any code.
 	let mut stubs = StubPage::new()?;
-	let hook_addr = (hook_image_notify as *const () as usize as u32).to_le_bytes();
 	let epilogue_addr = image_notify + IMAGE_NOTIFY_EPILOGUE_OFF;
 	let resume_addr = image_notify + IMAGE_NOTIFY_RESUME_OFF;
-	let stub_start = stubs.push_code(&[&[0x53, 0xB8], &hook_addr, &[
-		0xFF, 0xD0, 0x83, 0xC4, 0x04, 0x85, 0xC0, 0x74, 0x05,
-	]]);
-	let _ = stubs.push(&[], epilogue_addr);
-	let _ = stubs.push(&[&IMAGE_NOTIFY_PATCH_BYTES], resume_addr);
+	let stub_start = build_image_notify_stub(
+		&mut stubs,
+		hook_image_notify as *const () as usize,
+		epilogue_addr,
+		resume_addr,
+	);
 	stubs.finish()?;
 
 	detour(
@@ -226,4 +256,123 @@ pub fn install(ctx: &InstallCtx) -> Result<(), String> {
 
 	INSTALLED.store(1, Relaxed);
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{StubPage, build_image_notify_stub};
+	use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic};
+	use std::{
+		arch::naked_asm,
+		sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed},
+	};
+
+	static PROBE_SEEN_ID: AtomicU32 = AtomicU32::new(0);
+	static PROBE_RETURN: AtomicI32 = AtomicI32::new(0);
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn aligned_hook_probe(_image_id: u32) -> i32 {
+		// Entry must satisfy SysV i386 `esp % 16 == 12`, so `sub esp, 0x1c`
+		// lands on a 16-byte boundary for `movaps`.
+		naked_asm!(
+			"sub esp, 0x1c",
+			"movaps [esp], xmm0",
+			"mov eax, [esp + 0x20]",
+			"mov [{seen}], eax",
+			"mov eax, [{ret_val}]",
+			"add esp, 0x1c",
+			"ret",
+			seen = sym PROBE_SEEN_ID,
+			ret_val = sym PROBE_RETURN,
+		);
+	}
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn fake_epilogue() {
+		naked_asm!("add esp, 12", "mov eax, 1", "ret");
+	}
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn fake_resume() {
+		// Undoes both our 12-byte harness padding and the stub's restored
+		// `sub esp, 4`.
+		naked_asm!("add esp, 16", "mov eax, 2", "ret");
+	}
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn run_stub_like_image_notify(_stub: usize, _image_id: u32) -> u32 {
+		naked_asm!(
+			"push ebx",
+			"push ebp",
+			"mov ebp, esp",
+			"and esp, -16",
+			"mov eax, [ebp + 12]",
+			"mov ebx, [ebp + 16]",
+			"call 2f",
+			"mov esp, ebp",
+			"pop ebp",
+			"pop ebx",
+			"ret",
+			"2:",
+			"sub esp, 12",
+			"jmp eax",
+		);
+	}
+
+	#[test]
+	fn image_notify_stub_decodes_and_targets_match() {
+		let hook = 0x1234_5678usize;
+		let epilogue = 0x0035_9CFEusize;
+		let resume = 0x0035_9C61usize;
+		let mut stubs = StubPage::new().expect("stub page");
+		let start = build_image_notify_stub(&mut stubs, hook, epilogue, resume);
+		let bytes = stubs.bytes();
+		let mut decoder = Decoder::with_ip(32, bytes, start as u64, DecoderOptions::NONE);
+		let mut insns = Vec::new();
+		while decoder.can_decode() {
+			let insn = decoder.decode();
+			assert_ne!(insn.code(), Code::INVALID, "invalid instruction in stub");
+			insns.push(insn);
+		}
+		let jz = insns
+			.iter()
+			.find(|i| i.mnemonic() == Mnemonic::Je)
+			.expect("jz instruction");
+		let lea = insns
+			.iter()
+			.find(|i| i.mnemonic() == Mnemonic::Lea)
+			.expect("restored lea instruction");
+		assert_eq!(jz.near_branch_target(), lea.ip());
+
+		let jmps: Vec<u64> = insns
+			.iter()
+			.filter(|i| i.mnemonic() == Mnemonic::Jmp)
+			.map(|i| i.near_branch_target())
+			.collect();
+		assert_eq!(jmps, vec![epilogue as u64, resume as u64]);
+	}
+
+	#[test]
+	fn image_notify_stub_aligns_stack_and_dispatches_both_paths() {
+		let mut stubs = StubPage::new().expect("stub page");
+		let start = build_image_notify_stub(
+			&mut stubs,
+			aligned_hook_probe as *const () as usize,
+			fake_epilogue as *const () as usize,
+			fake_resume as *const () as usize,
+		);
+		stubs.finish().expect("make stub executable");
+
+		PROBE_SEEN_ID.store(0, Relaxed);
+		PROBE_RETURN.store(1, Relaxed);
+		let handled = unsafe { run_stub_like_image_notify(start, 0x0000_BEEF) };
+		assert_eq!(handled, 1);
+		assert_eq!(PROBE_SEEN_ID.load(Relaxed), 0x0000_BEEF);
+
+		PROBE_SEEN_ID.store(0, Relaxed);
+		PROBE_RETURN.store(0, Relaxed);
+		let fallback = unsafe { run_stub_like_image_notify(start, 0x0000_CAFE) };
+		assert_eq!(fallback, 2);
+		assert_eq!(PROBE_SEEN_ID.load(Relaxed), 0x0000_CAFE);
+	}
 }

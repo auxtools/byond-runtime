@@ -111,12 +111,16 @@ unsafe fn format_dmi_metadata(g: &Globals, icon: &mut DmIcon, num_tiles: i32, ou
 		1usize
 	};
 
-	if icon.num_graphics > 0 {
+	if icon.num_graphics > 0 && !icon.graphics.is_null() {
 		// SAFETY: `icon.graphics` holds `icon.num_graphics` live `DMGraphic*`.
 		let graphics = unsafe { slice::from_raw_parts(icon.graphics, icon.num_graphics as usize) };
 		let mut idx = 0usize;
 		while idx < graphics.len() {
 			let gp = graphics[idx];
+			if gp.is_null() {
+				idx += step;
+				continue;
+			}
 			let gr = unsafe { &*gp };
 			if unsafe { is_graphic_sorted(gr) } {
 				SORTS_SKIPPED.fetch_add(1, Relaxed);
@@ -141,7 +145,7 @@ unsafe fn format_dmi_metadata(g: &Globals, icon: &mut DmIcon, num_tiles: i32, ou
 			);
 
 			if gr.frame_count > 1 {
-				if gr.num_frames > 0 && gr.dirs > 0 {
+				if gr.num_frames > 0 && gr.dirs > 0 && !gr.frames.is_null() {
 					let frames =
 						unsafe { slice::from_raw_parts(gr.frames, gr.num_frames as usize) };
 					let mut fi = 0usize;
@@ -151,7 +155,11 @@ unsafe fn format_dmi_metadata(g: &Globals, icon: &mut DmIcon, num_tiles: i32, ou
 						} else {
 							out.push(b',');
 						}
-						let delay = unsafe { (*frames[fi]).delay };
+						let delay = if frames[fi].is_null() {
+							0.0
+						} else {
+							unsafe { (*frames[fi]).delay }
+						};
 						format_delay(out, delay);
 						fi += gr.dirs as usize;
 					}
@@ -169,13 +177,16 @@ unsafe fn format_dmi_metadata(g: &Globals, icon: &mut DmIcon, num_tiles: i32, ou
 				out.extend_from_slice(b"\tmovement = 1\n");
 			}
 
-			let expected = gr.frame_count.saturating_mul(gr.dirs);
+			let expected = gr.frame_count.saturating_mul(gr.dirs).min(gr.num_frames);
 			if expected > 0 && !gr.frames.is_null() {
 				let frames = unsafe { slice::from_raw_parts(gr.frames, expected as usize) };
 				for (i, &fp) in frames.iter().enumerate() {
+					if fp.is_null() {
+						continue;
+					}
 					let fr = unsafe { &*fp };
 					let hs = fr.hotspot;
-					if hs >= 0 {
+					if hs >= 0 && !fr.pixbits.is_null() {
 						let pb = unsafe { &*fr.pixbits };
 						if hs < pb.pixel_count && pb.width > 0 {
 							let _ = writeln!(
@@ -346,8 +357,9 @@ pub(super) fn encode_png_pixels(
 
 /// Packs a single-tile (`num_tiles == 1`) multi-frame icon into
 /// `scratch.rgba_sheet` using `(cols, rows)` computed by `iconToPixels(icon,
-/// null, ...)`. Returns `false` if any graphic has the continuation flag (`4`)
-/// set or invalid dimensions.
+/// null, ...)`. Returns `false` so the caller falls back to stock `writeIcon`
+/// if any graphic has the continuation flag (`4`) set, null pointers,
+/// mismatched frame dimensions, or more tiles than `(cols, rows)` holds.
 unsafe fn pack_single_tile_sheet(
 	icon: &DmIcon,
 	full_w: usize,
@@ -356,15 +368,36 @@ unsafe fn pack_single_tile_sheet(
 	rows: usize,
 	sheet: &mut Vec<u32>,
 ) -> bool {
-	let sheet_w = cols * full_w;
-	let sheet_h = rows * full_h;
-	let total_pixels = sheet_w * sheet_h;
+	if icon.num_graphics < 0 || (icon.num_graphics > 0 && icon.graphics.is_null()) {
+		return false;
+	}
+	let Some(frame_pixels) = full_w.checked_mul(full_h) else {
+		return false;
+	};
+	let Some(total_tiles) = cols.checked_mul(rows) else {
+		return false;
+	};
+	let Some(sheet_w) = cols.checked_mul(full_w) else {
+		return false;
+	};
+	let Some(sheet_h) = rows.checked_mul(full_h) else {
+		return false;
+	};
+	let Some(total_pixels) = sheet_w.checked_mul(sheet_h) else {
+		return false;
+	};
 	sheet.clear();
 	sheet.resize(total_pixels, 0);
 
+	if icon.num_graphics == 0 {
+		return true;
+	}
 	let graphics = unsafe { slice::from_raw_parts(icon.graphics, icon.num_graphics as usize) };
 	let mut tile_idx = 0usize;
 	for &gp in graphics {
+		if gp.is_null() {
+			return false;
+		}
 		let gr: &DmGraphic = unsafe { &*gp };
 		if (gr.flags & 4) != 0 {
 			return false;
@@ -373,14 +406,31 @@ unsafe fn pack_single_tile_sheet(
 		if count <= 0 {
 			continue;
 		}
+		if count > gr.num_frames || gr.frames.is_null() {
+			return false;
+		}
 		let frames = unsafe { slice::from_raw_parts(gr.frames, count as usize) };
 		for &fp in frames {
-			let pb = unsafe { &*(*fp).pixbits };
+			if tile_idx >= total_tiles || fp.is_null() {
+				return false;
+			}
+			let pb_ptr = unsafe { (*fp).pixbits };
+			if pb_ptr.is_null() {
+				return false;
+			}
+			let pb = unsafe { &*pb_ptr };
+			if pb.width != full_w as i32
+				|| pb.height != full_h as i32
+				|| pb.pixel_count < frame_pixels as i32
+				|| pb.pixels.is_null()
+			{
+				return false;
+			}
 			let cell_col = tile_idx % cols;
 			let cell_row = tile_idx / cols;
 			let dst_x = cell_col * full_w;
 			let dst_y = cell_row * full_h;
-			let src_pixels = unsafe { slice::from_raw_parts(pb.pixels, full_w * full_h) };
+			let src_pixels = unsafe { slice::from_raw_parts(pb.pixels, frame_pixels) };
 			for y in 0..full_h {
 				let src_off = y * full_w;
 				let dst_off = (dst_y + y) * sheet_w + dst_x;
@@ -434,20 +484,34 @@ pub(super) unsafe fn encode_dmicon_to_png(
 		use_rgba_sheet = true;
 	} else if num_tiles == 1 && icon_ref.has_size_flag != 0 {
 		// Fast single-frame direct path: zero `iconToPixels` copy!
-		let single_direct = if icon_ref.num_graphics == 1 && full_w > 0 && full_h > 0 {
-			let gr = unsafe { &**icon_ref.graphics };
-			if (gr.flags & 4) == 0 && gr.frame_count == 1 && gr.dirs == 1 && gr.num_frames >= 1 {
-				let fp = unsafe { *gr.frames };
-				if !fp.is_null() {
-					let pb = unsafe { &*(*fp).pixbits };
-					if pb.width == full_w
-						&& pb.height == full_h
-						&& pb.pixel_count >= full_w * full_h
-						&& !pb.pixels.is_null()
-					{
-						Some(unsafe {
-							slice::from_raw_parts(pb.pixels, (full_w * full_h) as usize)
-						})
+		let single_direct = if icon_ref.num_graphics == 1
+			&& !icon_ref.graphics.is_null()
+			&& full_w > 0
+			&& full_h > 0
+		{
+			let gp = unsafe { *icon_ref.graphics };
+			if !gp.is_null() {
+				let gr = unsafe { &*gp };
+				if (gr.flags & 4) == 0
+					&& gr.frame_count == 1
+					&& gr.dirs == 1
+					&& gr.num_frames >= 1
+					&& !gr.frames.is_null()
+				{
+					let fp = unsafe { *gr.frames };
+					if !fp.is_null() && !unsafe { (*fp).pixbits }.is_null() {
+						let pb = unsafe { &*(*fp).pixbits };
+						if pb.width == full_w
+							&& pb.height == full_h
+							&& pb.pixel_count >= full_w * full_h
+							&& !pb.pixels.is_null()
+						{
+							Some(unsafe {
+								slice::from_raw_parts(pb.pixels, (full_w * full_h) as usize)
+							})
+						} else {
+							None
+						}
 					} else {
 						None
 					}
@@ -494,7 +558,8 @@ pub(super) unsafe fn encode_dmicon_to_png(
 					&mut scratch.rgba_sheet,
 				)
 			} {
-				return Some(false);
+				// Fall back to stock `writeIcon` rather than failing the write.
+				return None;
 			}
 			use_rgba_sheet = true;
 		}
@@ -708,5 +773,88 @@ mod tests {
 		assert_eq!(chunks[1].0, *b"IDAT");
 		assert_eq!(inflate_zlib(&chunks[1].1).len(), 4 * (1 + 16));
 		assert_eq!(chunks[2].0, *b"IEND");
+	}
+
+	#[test]
+	fn pack_single_tile_sheet_rejects_mismatched_and_short_frames() {
+		use crate::patches::icon_blend::{DmFrame, PixBits};
+
+		let mut small_pixels = [1u32, 2, 3, 4];
+		let mut small_pb = PixBits {
+			pixels: small_pixels.as_mut_ptr(),
+			width: 2,
+			height: 2,
+			pixel_count: 4,
+			bounds_lo: 0,
+			bounds_hi: 0,
+			has_bounds: 0,
+			_pad: [0; 3],
+			refcount: 1,
+		};
+		let run_pack = |pixbits: *mut PixBits,
+		                frame_count: i32,
+		                full_w: usize,
+		                full_h: usize,
+		                cols: usize,
+		                rows: usize| {
+			let mut frame = DmFrame {
+				pixbits,
+				hotspot: -1,
+				unk8: 0,
+				unk_c: 0,
+				has_unk_c: 0,
+				_pad: [0; 3],
+				dir: 0,
+				frame: 0,
+				delay: 1.0,
+			};
+			let mut frames = [&raw mut frame];
+			let mut gr = DmGraphic {
+				frames: frames.as_mut_ptr(),
+				num_frames: 1,
+				dirs: 1,
+				frame_count,
+				flags: 0,
+				_pad: [0; 3],
+				name: ptr::null_mut(),
+				loop_count: 0,
+				index: 0,
+			};
+			let mut graphics = [&raw mut gr];
+			let icon = DmIcon {
+				icon_type: 1,
+				has_size_flag: 1,
+				unk5: 0,
+				_pad: [0; 2],
+				graphics: graphics.as_mut_ptr(),
+				num_graphics: 1,
+				tile_width: full_w as i32,
+				tile_height: full_h as i32,
+				refcount: 1,
+			};
+			let mut sheet = Vec::new();
+			let ok =
+				unsafe { pack_single_tile_sheet(&icon, full_w, full_h, cols, rows, &mut sheet) };
+			(ok, sheet)
+		};
+
+		// Frame is 2x2 while `full_w`/`full_h` is 4x4 -> must reject instead of
+		// OOB reading.
+		assert!(!run_pack(&raw mut small_pb, 1, 4, 4, 1, 1).0);
+
+		// Matching 2x2 packs cleanly.
+		let (ok, sheet) = run_pack(&raw mut small_pb, 1, 2, 2, 1, 1);
+		assert!(ok);
+		assert_eq!(sheet, small_pixels);
+
+		// `frame_count * dirs > num_frames` -> must reject instead of OOB
+		// slicing `gr.frames`.
+		assert!(!run_pack(&raw mut small_pb, 2, 2, 2, 2, 1).0);
+
+		// Null `pixbits` -> must reject.
+		assert!(!run_pack(ptr::null_mut(), 1, 2, 2, 1, 1).0);
+
+		// Tile overflow (`cols * rows == 0` with 1 frame) -> must reject.
+		assert!(!run_pack(&raw mut small_pb, 1, 2, 2, 0, 1).0);
 	}
 }

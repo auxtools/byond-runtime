@@ -32,6 +32,9 @@ pub(crate) unsafe fn is_graphic_sorted(g: &DmGraphic) -> bool {
 	if g.num_frames <= 1 {
 		return true;
 	}
+	if g.frames.is_null() {
+		return false;
+	}
 	let dirs = g.dirs;
 	let frame_count = g.frame_count;
 	// SAFETY: `g.frames` holds `g.num_frames` `DMFrame*` slots.

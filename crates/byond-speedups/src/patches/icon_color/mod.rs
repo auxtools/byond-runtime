@@ -96,23 +96,32 @@ where
 	// SAFETY: `icon` is a live, non-null `DMIcon*` passed by BYOND.
 	unsafe {
 		let num_graphics = (*icon).num_graphics;
-		if num_graphics <= 0 {
+		if num_graphics <= 0 || (*icon).graphics.is_null() {
 			return;
 		}
 		let graphics = slice::from_raw_parts((*icon).graphics, num_graphics as usize);
 		for &gr in graphics {
+			if gr.is_null() {
+				continue;
+			}
 			let num_frames = (*gr).num_frames;
-			if num_frames <= 0 {
+			if num_frames <= 0 || (*gr).frames.is_null() {
 				continue;
 			}
 			let frames = slice::from_raw_parts((*gr).frames, num_frames as usize);
 			for &frame in frames {
+				if frame.is_null() || (*frame).pixbits.is_null() {
+					continue;
+				}
 				let bits_ro = &*(*frame).pixbits;
 				if bits_ro.pixel_count <= 0 || bits_ro.pixels.is_null() {
 					continue;
 				}
 				let bits = if bits_ro.refcount > 1 {
 					let cloned = (g.pixbits_clone)(ptr::addr_of_mut!((*frame).pixbits));
+					if (*cloned).is_null() {
+						continue;
+					}
 					&*(*cloned)
 				} else {
 					bits_ro
@@ -132,18 +141,24 @@ unsafe fn count_shared_frames(icon: *const DmIcon) -> u64 {
 	// SAFETY: `icon` is a live, non-null `DMIcon*`.
 	unsafe {
 		let num_graphics = (*icon).num_graphics;
-		if num_graphics <= 0 {
+		if num_graphics <= 0 || (*icon).graphics.is_null() {
 			return 0;
 		}
 		let mut shared = 0u64;
 		let graphics = slice::from_raw_parts((*icon).graphics, num_graphics as usize);
 		for &gr in graphics {
+			if gr.is_null() {
+				continue;
+			}
 			let num_frames = (*gr).num_frames;
-			if num_frames <= 0 {
+			if num_frames <= 0 || (*gr).frames.is_null() {
 				continue;
 			}
 			let frames = slice::from_raw_parts((*gr).frames, num_frames as usize);
 			for &frame in frames {
+				if frame.is_null() || (*frame).pixbits.is_null() {
+					continue;
+				}
 				let bits = &*(*frame).pixbits;
 				if bits.pixel_count > 0 && bits.refcount > 1 {
 					shared += 1;
@@ -270,17 +285,23 @@ unsafe fn subst_icon_col_fast(
 	// SAFETY: `icon` is a live, non-null `DMIcon*`.
 	unsafe {
 		let num_graphics = (*icon).num_graphics;
-		if num_graphics <= 0 {
+		if num_graphics <= 0 || (*icon).graphics.is_null() {
 			return 0;
 		}
 		let graphics = slice::from_raw_parts((*icon).graphics, num_graphics as usize);
 		for &gr in graphics {
+			if gr.is_null() {
+				continue;
+			}
 			let num_frames = (*gr).num_frames;
-			if num_frames <= 0 {
+			if num_frames <= 0 || (*gr).frames.is_null() {
 				continue;
 			}
 			let frames = slice::from_raw_parts((*gr).frames, num_frames as usize);
 			for &frame in frames {
+				if frame.is_null() || (*frame).pixbits.is_null() {
+					continue;
+				}
 				let bits_ro = &*(*frame).pixbits;
 				if bits_ro.pixel_count <= 0 || bits_ro.pixels.is_null() {
 					continue;
@@ -292,6 +313,9 @@ unsafe fn subst_icon_col_fast(
 						continue;
 					}
 					let cloned = (g.pixbits_clone)(ptr::addr_of_mut!((*frame).pixbits));
+					if (*cloned).is_null() {
+						continue;
+					}
 					let bits = &*(*cloned);
 					if bits.pixel_count <= 0 || bits.pixels.is_null() {
 						continue;

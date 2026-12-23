@@ -411,15 +411,14 @@ unsafe extern "C" fn call_regparm2(_target: usize, _eax: usize, _edx: u32) {
 
 #[unsafe(naked)]
 unsafe extern "C" fn call_regparm3(_target: usize, _eax: u32, _edx: u32, _ecx: u32) {
+	// Tail-jump preserves the caller's 16-byte stack alignment (`esp % 16 ==
+	// 12` at entry) without pushing a callee-saved register; BYOND's
+	// `clients_flag_screen_atom_changed` spills XMM with `movaps [esp], xmm0`.
 	naked_asm!(
-		"push ebx",
-		"mov ebx, [esp + 8]",
-		"mov eax, [esp + 12]",
-		"mov edx, [esp + 16]",
-		"mov ecx, [esp + 20]",
-		"call ebx",
-		"pop ebx",
-		"ret",
+		"mov eax, [esp + 8]",
+		"mov edx, [esp + 12]",
+		"mov ecx, [esp + 16]",
+		"jmp dword ptr [esp + 4]",
 	);
 }
 
@@ -717,7 +716,77 @@ pub(super) unsafe extern "C" fn hook_set_clear(container: usize) {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use super::{SmallOwners, call_regparm2, call_regparm3, normalize_screen_value};
+	use std::{
+		arch::naked_asm,
+		sync::atomic::{AtomicU32, Ordering::Relaxed},
+	};
+
+	static REG_EAX: AtomicU32 = AtomicU32::new(0);
+	static REG_EDX: AtomicU32 = AtomicU32::new(0);
+	static REG_ECX: AtomicU32 = AtomicU32::new(0);
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn aligned_regparm3_probe() {
+		// Entry must satisfy `esp % 16 == 12`, mirroring
+		// `clients_flag_screen_atom_changed`'s `movaps [esp], xmm0`.
+		naked_asm!(
+			"sub esp, 0x1c",
+			"movaps [esp], xmm0",
+			"mov [{out_eax}], eax",
+			"mov [{out_edx}], edx",
+			"mov [{out_ecx}], ecx",
+			"add esp, 0x1c",
+			"ret",
+			out_eax = sym REG_EAX,
+			out_edx = sym REG_EDX,
+			out_ecx = sym REG_ECX,
+		);
+	}
+
+	#[unsafe(naked)]
+	unsafe extern "C" fn aligned_regparm2_probe() {
+		naked_asm!(
+			"sub esp, 0x1c",
+			"movaps [esp], xmm0",
+			"mov [{out_eax}], eax",
+			"mov [{out_edx}], edx",
+			"add esp, 0x1c",
+			"ret",
+			out_eax = sym REG_EAX,
+			out_edx = sym REG_EDX,
+		);
+	}
+
+	#[test]
+	fn call_regparm_helpers_preserve_stack_alignment_and_args() {
+		REG_EAX.store(0, Relaxed);
+		REG_EDX.store(0, Relaxed);
+		REG_ECX.store(0, Relaxed);
+		unsafe {
+			call_regparm3(
+				aligned_regparm3_probe as *const () as usize,
+				0x1111_2222,
+				0x3333_4444,
+				0x5555_6666,
+			);
+		}
+		assert_eq!(REG_EAX.load(Relaxed), 0x1111_2222);
+		assert_eq!(REG_EDX.load(Relaxed), 0x3333_4444);
+		assert_eq!(REG_ECX.load(Relaxed), 0x5555_6666);
+
+		REG_EAX.store(0, Relaxed);
+		REG_EDX.store(0, Relaxed);
+		unsafe {
+			call_regparm2(
+				aligned_regparm2_probe as *const () as usize,
+				0x7777_8888,
+				0x9999_AAAA,
+			);
+		}
+		assert_eq!(REG_EAX.load(Relaxed), 0x7777_8888);
+		assert_eq!(REG_EDX.load(Relaxed), 0x9999_AAAA);
+	}
 
 	#[test]
 	fn small_owners_transitions_and_dedupes() {
