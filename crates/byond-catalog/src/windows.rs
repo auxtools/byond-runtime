@@ -8,34 +8,34 @@ use byond_scan::{
 /// Table counts sit one slot after their pointers on Windows.
 pub const COUNT_DELTA: isize = 4;
 
-// These deltas were checked from 1669 through 1690. The 1659 image and list
+// These deltas were checked from 1669 through 1694. The 1659 image and list
 // tables use an older layout.
 const BASE_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 const DERIVED_RANGE: VersionRange = VersionRange {
 	min: 1669,
-	max: 1690,
+	max: 1694,
 };
 const DATUM_DELTA: isize = -0x18;
 const ATOM_A_DELTA: isize = -0x28;
 const ATOM_B_DELTA: isize = -0x30;
 const AREA_DELTA: isize = -0x20;
 const IMAGE_DELTA: isize = -0x64;
-// The five field offsets last moved at 1684 and are unchanged through 1690 -
-// 1685 through 1690 each read the same values from both the primary mask and
+// The five field offsets last moved at 1684 and are unchanged through 1694 -
+// 1685 through 1694 each read the same values from both the primary mask and
 // its second witness.
 const CLIENT_LAYOUT_RANGE: VersionRange = VersionRange {
 	min: 1669,
-	max: 1690,
+	max: 1694,
 };
 
 // One loader mask finds all three globals. Their spacing changes at 1682, so
 // each address must be extracted rather than derived from a neighbor.
 const GLOBAL_VARS_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 // Base-less operands are count=0, global_values=1, the sizing lea=3, and
 // variable_names=4. The base-less lea is why variable_names is not index 3.
@@ -48,7 +48,7 @@ const GLOBAL_VARS_SIG: &str = "A3 ?? ?? ?? ?? 56 FF D3 83 C4 04 85 F6 74 08 85 C
 // operands are front=0, back=1, buffer=2; back is derived as front + 4.
 const SUSPENDED_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 const SUSPENDED_SIG: &str = "55 8B EC 56 8B 75 08 56 80 4E 04 04 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? \
                              83 C4 04 3B 0D ?? ?? ?? ?? 73 ?? A1 ?? ?? ?? ?? 8B 04 88";
@@ -176,7 +176,7 @@ pub const CATALOG: &[Recipe] = &[
 		//
 		// So match on the tail, which that edit left alone: `imul eax,eax,0x98`
 		// (the 152-byte ObjType, unchanged across the split) followed by the
-		// table add and an immediate return is unique on 1659..=1690, where the
+		// table add and an immediate return is unique on 1659..=1694, where the
 		// seven other `imul 0x98` sites all branch instead of returning. Then
 		// rewind to the prologue so the anchor still lands on the function
 		// entry and the operands keep counting from there: count=0, table=1.
@@ -301,7 +301,7 @@ pub const CATALOG: &[Recipe] = &[
 // and 1688 another, and 1689 has its own.
 const CENSUS_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 // The initializer stores mask, mask + 1 count, then allocates both bucket
@@ -423,7 +423,7 @@ const CLIENT_WAIT_REGISTER_SIG: &str = "55 8B EC 8B 0D ?? ?? ?? ?? 8B 15 ?? ?? ?
 // unchanged.
 const IMAGE_CLEANUP_RANGE: VersionRange = VersionRange {
 	min: 1687,
-	max: 1690,
+	max: 1694,
 };
 
 /// The image cleanup shortcut is intentionally pinned to the builds whose
@@ -460,7 +460,7 @@ const FILTER_HANDLE_GROW_SIG: &str = "8B 3D ?? ?? ?? ?? 8B C7 83 C8 3C C1 E8 02 
 
 const JIT_RANGE: VersionRange = VersionRange {
 	min: 1669,
-	max: 1690,
+	max: 1694,
 };
 
 // The leading load also independently checks current_execution_context.
@@ -472,7 +472,7 @@ const NEW_DISPATCHER_SIG: &str = "55 8B EC A1 ?? ?? ?? ?? 83 EC ?? 85 C0 74 07 8
 // range.
 const VALUES_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 // Each handler calls inclusive arm 0 and exclusive arm 1. The helper prologues
@@ -516,7 +516,7 @@ const LOCATE_TURF_AT_XYZ_SIG: &str =
 // masks match-counts 1 on every local Windows build.
 const MOVEMENT_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 // Wider than JIT_RANGE: the helper predates the EC layout change that floors
@@ -766,7 +766,7 @@ pub const JIT_CATALOG: &[Recipe] = &[
 		name: "map_cell_count",
 		versions: VersionRange {
 			min: 1690,
-			max: 1690,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(SignatureTreatment::NoOffset, MAP_CELL_COUNT_1690_SIG),
 		hops: &[],
@@ -1078,7 +1078,7 @@ pub const JIT_CATALOG: &[Recipe] = &[
 		name: "text_to_path",
 		versions: VersionRange {
 			min: 1686,
-			max: 1690,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -1680,7 +1680,7 @@ pub const JIT_CATALOG: &[Recipe] = &[
 // None of the nine touch the ExecutionContext, so they are not floored at 1669.
 const ITER_LOOP_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 // The tail of IterLoad's kind-19 case (`call block_list_build; mov edi, ec;
@@ -1694,7 +1694,7 @@ const ITER_LOOP_BUILDERS_SIG: &str = "E8 ?? ?? ?? ?? 8B 3D ?? ?? ?? ?? 83 C4 18 
 // fixed across checked builds and acts as an identity check.
 const LIST_OPS_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 /// List-operator helpers. Chain after [`CATALOG`].
@@ -1876,7 +1876,7 @@ pub const LIST_OPS_CATALOG: &[Recipe] = &[
 
 const TRACY_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 /// byond_tracy's hook targets. `exec_proc` lives in [`JIT_CATALOG`].
@@ -1928,7 +1928,7 @@ pub const TYPE_PREDICATE_CATALOG: &[Recipe] = &[
 		name: "atom_exists",
 		versions: VersionRange {
 			min: 1659,
-			max: 1690,
+			max: 1694,
 		},
 		// Returns the liveness result in AL only; the rest of EAX is
 		// unspecified. The unsigned gate handles tags outside 1..=4. Branch and
@@ -1944,7 +1944,7 @@ pub const TYPE_PREDICATE_CATALOG: &[Recipe] = &[
 		name: "value_is_type",
 		versions: VersionRange {
 			min: 1659,
-			max: 1690,
+			max: 1694,
 		},
 		// `istype`'s value-tag filter, which forwards accepted tags to the
 		// descendant test. Same prologue shape as `atom_exists` above, so the
@@ -1964,7 +1964,7 @@ pub const TYPE_PREDICATE_CATALOG: &[Recipe] = &[
 		name: "value_is_icon",
 		versions: VersionRange {
 			min: 1659,
-			max: 1690,
+			max: 1694,
 		},
 		// `isicon`'s predicate, behind opcode 0x28. The compares after the
 		// prologue are the resource (0x0C), datum (0x21) and tag 0x45 arms;
@@ -1983,7 +1983,7 @@ pub const TYPE_PREDICATE_CATALOG: &[Recipe] = &[
 // match. Call-following and operand-extracting entries have independent checks.
 const AUXTOOLS_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 const TO_STRING_LEGACY_RANGE: VersionRange = VersionRange {
 	min: 1659,
@@ -1991,7 +1991,7 @@ const TO_STRING_LEGACY_RANGE: VersionRange = VersionRange {
 };
 const TO_STRING_1686_RANGE: VersionRange = VersionRange {
 	min: 1686,
-	max: 1690,
+	max: 1694,
 };
 
 // Shared with the table recipes because these names refer to the same
@@ -2246,7 +2246,7 @@ pub const AUXTOOLS_CATALOG: &[Recipe] = &[
 		// and hands back the compile-time default, mapping an instance to its
 		// type on the way. Plain cdecl, Value out in edx:eax. The two
 		// jump-table addresses are wildcarded; everything else here is
-		// byte-identical 1659..=1690.
+		// byte-identical 1659..=1694.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
 			"55 8B EC 8B 4D 08 0F B6 C1 83 C0 D4 83 F8 26 77 ?? 0F B6 80 ?? ?? ?? ?? FF 24 85 ?? \
@@ -2272,7 +2272,7 @@ pub const AUXTOOLS_CATALOG: &[Recipe] = &[
 
 const RECORDER_RANGE: VersionRange = VersionRange {
 	min: 1659,
-	max: 1690,
+	max: 1694,
 };
 
 // clients_flag_screen_atom_changed: test the screen-changed bit, check the atom
@@ -2397,7 +2397,7 @@ pub const RECORDER_CATALOG: &[Recipe] = &[
 		// the normal release path; call 11 is the rebalance path's copy. Calls
 		// 9 and 12 are string_entry_free, the same distance apart, so a build
 		// that drops a call before 8 would move both onto it and they would
-		// still agree. On 1659..=1690 this lands exactly misc_id_freelist_push
+		// still agree. On 1659..=1694 this lands exactly misc_id_freelist_push
 		// + 0x60
 		anchor: Anchor::From("string_dec_ref"),
 		hops: &[8],
@@ -2679,7 +2679,7 @@ pub const VERIFY_EXTRA: &[Recipe] = &[
 		// The loader did not change on 1690, only the reader the primary masks.
 		versions: VersionRange {
 			min: 1659,
-			max: 1690,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(SignatureTreatment::NoOffset, MAP_CELL_COUNT_STORE_SIG),
 		hops: &[],
