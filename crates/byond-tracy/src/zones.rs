@@ -4,7 +4,7 @@
 
 use crate::clock;
 use auxtools::ProcId;
-use rtrb::{Producer, PushError};
+use rtrb::Producer;
 use std::cell::{Cell, RefCell};
 
 /// Must match the constants in wrappers.cpp.
@@ -155,20 +155,27 @@ struct Recording {
 impl Recording {
 	/// Never blocks. Once one push fails everything is dropped until
 	/// [`Recording::try_resume`], so no end lands without its begin.
+	///
+	/// Inlined all the way up to the entry points, like [`State::begin`] and
+	/// [`State::end`]: out of line, `record` goes through memory twice, written
+	/// in bytes and read back in words, which about doubles what a zone costs.
+	#[inline(always)]
 	fn push(&mut self, ts: u64, record: Record) {
-		if let Some(drops) = &mut self.drops {
-			drops.count(record);
-			return;
+		if self.drops.is_some() || self.producer.push(Event { ts, record }).is_err() {
+			self.drop_event(ts, record);
 		}
-		if let Err(PushError::Full(_)) = self.producer.push(Event { ts, record }) {
-			let mut drops = Drops {
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn drop_event(&mut self, ts: u64, record: Record) {
+		self.drops
+			.get_or_insert(Drops {
 				ts_start: ts,
 				dropped: 0,
 				frames_dropped: 0,
-			};
-			drops.count(record);
-			self.drops = Some(drops);
-		}
+			})
+			.count(record);
 	}
 
 	/// Only called with no zone open: every zone the dropped events touched has
@@ -319,12 +326,14 @@ impl State {
 		self.depth.get()
 	}
 
+	#[inline(always)]
 	fn push(&self, record: Record) {
 		if let Some(recording) = self.recording.borrow_mut().as_mut() {
 			recording.push(clock::now(), record);
 		}
 	}
 
+	#[inline(always)]
 	pub fn begin(&self, loc: Loc, kind: ZoneKind) -> u64 {
 		self.depth.set(self.depth.get() + 1);
 		let generation = self.generation.get();
@@ -334,6 +343,7 @@ impl State {
 		generation
 	}
 
+	#[inline(always)]
 	pub fn end(&self, token: u64, reason: EndReason) {
 		self.depth.set(self.depth.get() - 1);
 		if token != 0 && token == self.generation.get() {
@@ -425,15 +435,14 @@ pub fn note_deopt() {
 
 #[unsafe(no_mangle)]
 extern "C" fn byond_tracy_zone_begin(loc: u32, kind: u8) -> u64 {
-	let (loc, kind) = match kind {
-		0 => (Loc::Proc(ProcId::new(loc)), ZoneKind::Interpreted),
-		1 => (Loc::Proc(ProcId::new(loc)), ZoneKind::Resumed),
-		3 if loc == 0 => (Loc::Engine(EngineLoc::ServerTick), ZoneKind::Engine),
-		3 if loc == 1 => (Loc::Engine(EngineLoc::SendMaps), ZoneKind::Engine),
-		5 => (Loc::External(loc), ZoneKind::External),
+	match kind {
+		0 => state().begin(Loc::Proc(ProcId::new(loc)), ZoneKind::Interpreted),
+		1 => state().begin(Loc::Proc(ProcId::new(loc)), ZoneKind::Resumed),
+		3 if loc == 0 => state().begin(Loc::Engine(EngineLoc::ServerTick), ZoneKind::Engine),
+		3 if loc == 1 => state().begin(Loc::Engine(EngineLoc::SendMaps), ZoneKind::Engine),
+		5 => state().begin(Loc::External(loc), ZoneKind::External),
 		_ => unreachable!("wrappers.cpp only sends kinds 0, 1 and 5, and engine locs 0 and 1"),
-	};
-	state().begin(loc, kind)
+	}
 }
 
 #[unsafe(no_mangle)]

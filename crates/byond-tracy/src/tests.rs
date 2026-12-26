@@ -1316,3 +1316,137 @@ fn an_unregistered_thread_records_no_erase_zone() {
 	assert!(consumer.pop().is_err());
 	assert!(crate::workers::take().events.is_empty());
 }
+
+/// The wrapper decides how a zone ended, so this goes through the real one with
+/// a stand-in for BYOND's `send_maps`: first one that returns, then one that
+/// unwinds. The unwinding is a Rust panic, which runs the wrapper's destructor
+/// the way a C++ exception does.
+#[test]
+fn a_wrapper_reports_an_exception_but_not_a_normal_return() {
+	#[expect(
+		clashing_extern_declarations,
+		reason = "install.rs only takes the hook's address, this calls it and lets it unwind"
+	)]
+	unsafe extern "C-unwind" {
+		static mut byond_tracy_send_maps_original: *const ();
+		fn byond_tracy_send_maps_hook();
+	}
+	extern "C-unwind" fn returns() {}
+	extern "C-unwind" fn throws() {
+		std::panic::resume_unwind(Box::new(()));
+	}
+
+	let (producer, mut consumer) = RingBuffer::new(16);
+	let state = crate::zones::state();
+	state.start(producer);
+	state.tick_enter();
+	// SAFETY: both stand-ins have `send_maps`'s signature, and nothing else in
+	// this process touches the pointer.
+	unsafe {
+		byond_tracy_send_maps_original = returns as *const ();
+		byond_tracy_send_maps_hook();
+		byond_tracy_send_maps_original = throws as *const ();
+	}
+	std::panic::catch_unwind(|| unsafe { byond_tracy_send_maps_hook() }).unwrap_err();
+
+	let ends: Vec<bool> = std::iter::from_fn(|| consumer.pop().ok())
+		.filter_map(|event| match event.record {
+			Record::End { reason } => Some(matches!(reason, EndReason::RuntimeError)),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(ends, [false, true]);
+	assert_eq!(state.depth(), 0);
+	state.stop();
+}
+
+/// The same for wrappers that return a value. `scan_mem` ends by throwing when
+/// it found the last reference, so that is no error.
+#[cfg(target_os = "linux")]
+#[test]
+fn value_returning_wrappers_pass_the_value_and_report_how_they_ended() {
+	#[repr(C)]
+	#[derive(Clone, Copy, PartialEq, Debug)]
+	struct Value(u32, u32);
+	#[expect(
+		clashing_extern_declarations,
+		reason = "install.rs only takes the hooks' addresses, this calls them and lets them unwind"
+	)]
+	unsafe extern "C-unwind" {
+		static mut byond_tracy_erase_ref_original: *const ();
+		static mut byond_tracy_scan_mem_original: *const ();
+		static mut byond_tracy_ext_func_invoke_original: *const ();
+		fn byond_tracy_erase_ref_hook(tag: u32, data: u32, refcount: u32) -> u32;
+		fn byond_tracy_scan_mem_hook(a: u32, b: u32, c: u32, flags: u32) -> u32;
+		fn byond_tracy_ext_func_invoke_hook(
+			func: *const *const (),
+			argc: i32,
+			argv: *mut Value,
+			awaited: *mut (),
+		) -> Value;
+	}
+	// each one throws when its last number is 0
+	extern "C-unwind" fn erase_ref(_: u32, _: u32, refcount: u32) -> u32 {
+		if refcount == 0 {
+			std::panic::resume_unwind(Box::new(()));
+		}
+		refcount
+	}
+	extern "C-unwind" fn scan_mem(_: u32, _: u32, _: u32, flags: u32) -> u32 {
+		if flags == 0 {
+			std::panic::resume_unwind(Box::new(()));
+		}
+		flags
+	}
+	extern "C-unwind" fn ext_func(
+		_: *const *const (),
+		argc: i32,
+		_: *mut Value,
+		_: *mut (),
+	) -> Value {
+		if argc == 0 {
+			std::panic::resume_unwind(Box::new(()));
+		}
+		Value(7, 8)
+	}
+	fn call_ext(argc: i32) -> Value {
+		let func: *const () = std::ptr::null();
+		// SAFETY: the wrapper only reads the pointer `func` holds.
+		unsafe {
+			byond_tracy_ext_func_invoke_hook(
+				&func,
+				argc,
+				std::ptr::null_mut(),
+				std::ptr::null_mut(),
+			)
+		}
+	}
+
+	crate::workers::mark_game_thread();
+	let (producer, mut consumer) = RingBuffer::new(32);
+	let state = crate::zones::state();
+	state.start(producer);
+	state.tick_enter();
+	// SAFETY: every stand-in has the signature of the function it stands for,
+	// and nothing else in this process touches the pointers.
+	unsafe {
+		byond_tracy_erase_ref_original = erase_ref as *const ();
+		byond_tracy_scan_mem_original = scan_mem as *const ();
+		byond_tracy_ext_func_invoke_original = ext_func as *const ();
+		assert_eq!(byond_tracy_erase_ref_hook(1, 2, 3), 3);
+		assert_eq!(byond_tracy_scan_mem_hook(1, 2, 3, 4), 4);
+	}
+	assert_eq!(call_ext(1), Value(7, 8));
+	std::panic::catch_unwind(|| unsafe { byond_tracy_erase_ref_hook(1, 2, 0) }).unwrap_err();
+	std::panic::catch_unwind(|| unsafe { byond_tracy_scan_mem_hook(1, 2, 3, 0) }).unwrap_err();
+	std::panic::catch_unwind(|| call_ext(0)).unwrap_err();
+
+	let errors: Vec<bool> = std::iter::from_fn(|| consumer.pop().ok())
+		.filter_map(|event| match event.record {
+			Record::End { reason } => Some(matches!(reason, EndReason::RuntimeError)),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(errors, [false, false, false, true, false, true]);
+	state.stop();
+}

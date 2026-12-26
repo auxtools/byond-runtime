@@ -124,6 +124,8 @@ pub fn now() -> u64 {
 /// kernel, but still slower than RDTSC. On a VM whose OS clock sits on HPET or
 /// the ACPI timer a read costs around a microsecond, so every recorded proc
 /// call gets that much slower.
+#[cold]
+#[inline(never)]
 fn os_now() -> u64 {
 	static EPOCH: OnceLock<Instant> = OnceLock::new();
 	EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64

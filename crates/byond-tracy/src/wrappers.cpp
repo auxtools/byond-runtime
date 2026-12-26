@@ -11,6 +11,7 @@
 // exception crossing a Rust `extern "C"` frame kills the process. The callbacks
 // below are only ever called, never unwound through.
 
+#include "zone_exit.hpp"
 #include <cstdint>
 #include <exception>
 
@@ -49,16 +50,14 @@ extern "C" {
 	void byond_tracy_tick_enter();
 }
 
-struct ZoneScope {
+struct ZoneScope : ZoneExit {
 	uint64_t token;
-	int exceptions_at_open;
 
 	ZoneScope(uint32_t loc, uint8_t kind)
-		: token(byond_tracy_zone_begin(loc, kind)),
-		  exceptions_at_open(std::uncaught_exceptions()) {}
+		: token(byond_tracy_zone_begin(loc, kind)) {}
 
 	~ZoneScope() {
-		byond_tracy_zone_end(token, std::uncaught_exceptions() > exceptions_at_open);
+		byond_tracy_zone_end(token, !returned);
 	}
 
 	ZoneScope(const ZoneScope &) = delete;
@@ -74,7 +73,9 @@ using ExecProcFn = Value(LINUX_REGPARM2 *)(ProcInstanceHead *);
 extern "C" LINUX_REGPARM2 Value byond_tracy_exec_proc_hook(ProcInstanceHead *instance) {
 	uint8_t kind = instance->context != nullptr ? KIND_RESUMED : KIND_INTERPRETED;
 	ZoneScope zone(instance->proc_id, kind);
-	return reinterpret_cast<ExecProcFn>(byond_tracy_exec_proc_original)(instance);
+	return zone.run([&] {
+		return reinterpret_cast<ExecProcFn>(byond_tracy_exec_proc_original)(instance);
+	});
 }
 
 // A TimeLib timer callback. W returns an int nobody reads, L returns nothing.
@@ -88,7 +89,8 @@ extern "C" void byond_tracy_server_tick_hook() {
 	// Before the zone opens, so a capture can start here with nothing open.
 	byond_tracy_tick_enter();
 	ZoneScope zone(LOC_SERVER_TICK, KIND_ENGINE);
-	return reinterpret_cast<ServerTickFn>(byond_tracy_server_tick_original)();
+	return zone.run(
+		[] { return reinterpret_cast<ServerTickFn>(byond_tracy_server_tick_original)(); });
 }
 
 using SendMapsFn = void (*)();
@@ -115,5 +117,5 @@ extern "C" void byond_tracy_send_maps_hook() {
 		}
 	} subzone_guard;
 #endif
-	reinterpret_cast<SendMapsFn>(byond_tracy_send_maps_original)();
+	zone.run([] { reinterpret_cast<SendMapsFn>(byond_tracy_send_maps_original)(); });
 }

@@ -7,8 +7,8 @@
 // them, so Linux remembers the names at resolve time, keyed by the function
 // pointer, and the invoke half looks them up. See external.rs.
 
+#include "zone_exit.hpp"
 #include <cstdint>
-#include <exception>
 
 #ifdef _WIN32
 #define LINUX_REGPARM2
@@ -31,16 +31,14 @@ extern "C" {
 	void byond_tracy_zone_end(uint64_t token, uint8_t unwinding);
 }
 
-struct ExternalZone {
+struct ExternalZone : ZoneExit {
 	uint64_t token;
-	int exceptions_at_open;
 
 	explicit ExternalZone(uint32_t id)
-		: token(byond_tracy_zone_begin(id, KIND_EXTERNAL)),
-		  exceptions_at_open(std::uncaught_exceptions()) {}
+		: token(byond_tracy_zone_begin(id, KIND_EXTERNAL)) {}
 
 	~ExternalZone() {
-		byond_tracy_zone_end(token, std::uncaught_exceptions() > exceptions_at_open);
+		byond_tracy_zone_end(token, !returned);
 	}
 
 	ExternalZone(const ExternalZone &) = delete;
@@ -83,8 +81,10 @@ extern "C" Value byond_tracy_call_ext_invoke_hook(
 	Value library, Value function, Value *argv, int argc, void *awaited) {
 	ExternalZone zone(
 		byond_tracy_external_named(library.type, library.value, function.type, function.value));
-	return reinterpret_cast<CallExtInvokeFn>(byond_tracy_call_ext_invoke_original)(
-		library, function, argv, argc, awaited);
+	return zone.run([&] {
+		return reinterpret_cast<CallExtInvokeFn>(byond_tracy_call_ext_invoke_original)(
+			library, function, argv, argc, awaited);
+	});
 }
 
 extern "C" Value byond_tracy_load_ext_make_ref_hook(Value library, Value function) {
@@ -101,8 +101,10 @@ extern "C" Value byond_tracy_load_ext_make_ref_hook(Value library, Value functio
 extern "C" Value byond_tracy_call_ext_loaded_invoke_hook(
 	Value handle, Value *argv, int argc, void *awaited) {
 	ExternalZone zone(byond_tracy_external_handle(handle.value));
-	return reinterpret_cast<CallExtLoadedInvokeFn>(byond_tracy_call_ext_loaded_invoke_original)(
-		handle, argv, argc, awaited);
+	return zone.run([&] {
+		return reinterpret_cast<CallExtLoadedInvokeFn>(
+			byond_tracy_call_ext_loaded_invoke_original)(handle, argv, argc, awaited);
+	});
 }
 
 #else
@@ -153,8 +155,10 @@ extern "C" LINUX_REGPARM2 bool byond_tracy_ext_lib_resolve_function_hook(
 extern "C" Value byond_tracy_ext_func_invoke_hook(
 	ExtFuncRefHead *ref, int argc, Value *argv, void *awaited) {
 	ExternalZone zone(byond_tracy_external_pointer(reinterpret_cast<uintptr_t>(ref->fn)));
-	return reinterpret_cast<ExtFuncInvokeFn>(byond_tracy_ext_func_invoke_original)(
-		ref, argc, argv, awaited);
+	return zone.run([&] {
+		return reinterpret_cast<ExtFuncInvokeFn>(byond_tracy_ext_func_invoke_original)(
+			ref, argc, argv, awaited);
+	});
 }
 
 #endif
