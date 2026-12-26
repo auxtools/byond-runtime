@@ -12,7 +12,7 @@ use crate::{
 	writer::{Relocated, Writer},
 	zones::{self, Event, RecordingState},
 };
-use auxtools::{Byond, ProcId};
+use auxtools::{Byond, ProcId, StringRef, internals::raw_types::funcs::get_proc_array_entry};
 use rtrb::RingBuffer;
 use std::{
 	cell::RefCell,
@@ -20,6 +20,7 @@ use std::{
 	fs::{self, File},
 	io,
 	path::{Path, PathBuf},
+	ptr,
 	sync::OnceLock,
 	time::{SystemTime, UNIX_EPOCH},
 };
@@ -115,6 +116,18 @@ fn with_capture<T>(f: impl FnOnce(&mut Option<Capture>) -> T) -> T {
 	})
 }
 
+/// The proc's path as BYOND has it. `Proc::path` leaves out `/proc/` and
+/// `/verb/`.
+fn full_path(id: ProcId) -> String {
+	let mut entry = ptr::null_mut();
+	unsafe {
+		if get_proc_array_entry(&mut entry, id) != 1 || entry.is_null() {
+			return String::new();
+		}
+		StringRef::from_id((*entry).path).into()
+	}
+}
+
 fn proc_catalog() -> Vec<CatalogEntry> {
 	// no token means auxtools never started, so there are no procs to name
 	let Ok(byond) = Byond::try_new() else {
@@ -129,7 +142,7 @@ fn proc_catalog() -> Vec<CatalogEntry> {
 			};
 			CatalogEntry {
 				proc_id: proc.id().index(),
-				path: proc.path().as_bytes().to_vec(),
+				path: full_path(proc.id()).into_bytes(),
 				file: proc
 					.file_name()
 					.map(|name| name.to_bytes())
