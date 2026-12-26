@@ -709,6 +709,16 @@ const SHAPE: FakeHeap = FakeHeap {
 
 static BUILD: Once = Once::new();
 
+/// The text of string 1 in the fake heap, for a list key a player typed.
+pub const PLANTED_TEXT: &str = "planted_player_key";
+
+/// Two strings, below every var name id the fixture uses.
+fn build_strings() -> (usize, usize) {
+	let entry = leak(c"planted_player_key".as_ptr()) as *const u8;
+	let table = leak_slice(vec![std::ptr::null(), entry]);
+	(leak(table) as usize, leak(2u32) as usize)
+}
+
 /// Install the fake heap (once per process) and describe its shape.
 ///
 /// Every test that walks must call this first; it is safe to call from many
@@ -725,6 +735,7 @@ pub fn heap() -> FakeHeap {
 		let (global_values, variable_names, global_count) = build_globals();
 		let (suspended_front, suspended_back, suspended_buffer) = build_suspended_procs();
 		let (client_wait_table, client_wait_table_count) = build_client_waits();
+		let (strings_table, strings_len) = build_strings();
 
 		let mut coverage = [Coverage::Unavailable; 19];
 		for unit in [
@@ -738,6 +749,7 @@ pub fn heap() -> FakeHeap {
 			ScanUnit::Alist,
 			ScanUnit::Suspended,
 			ScanUnit::ClientWait,
+			ScanUnit::Strings,
 		] {
 			coverage[unit as usize] = Coverage::Scanned;
 		}
@@ -757,8 +769,8 @@ pub fn heap() -> FakeHeap {
 			atom_a_table_count: atom_count,
 			atom_b_table_ptr: 0,
 			atom_b_table_count: 0,
-			strings_table: 0,
-			strings_len: 0,
+			strings_table,
+			strings_len,
 			global_values_ptr: global_values,
 			global_value_count: global_count,
 			variable_names_ptr: variable_names,

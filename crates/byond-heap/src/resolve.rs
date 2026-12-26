@@ -119,19 +119,3 @@ pub unsafe fn resolve_typepath_into(type_id: u32, out: &mut String) -> bool {
 	let string_id = *(base.add(type_id as usize * globals::OBJ_TYPE_ENTRY_SIZE) as *const u32);
 	resolve_string_into(string_id, out)
 }
-
-/// Renders an assoc BST key for debug/JSON output: resolved string if it's a
-/// string-tag key, otherwise the raw tag/data pair.
-///
-/// # Safety
-///
-/// Same contract as [`resolve_string`]. A non-string key tag never touches the
-/// string table at all and is formatted from the passed-in values alone.
-pub unsafe fn format_assoc_key(key_tag: u32, key_data: u32) -> String {
-	if key_tag == 0x06
-		&& let Some(key) = resolve_string(key_data)
-	{
-		return format!(r#""{key}""#);
-	}
-	format!("tag=0x{key_tag:X} data={key_data}")
-}

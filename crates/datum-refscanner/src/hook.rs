@@ -7,7 +7,7 @@ use crate::{
 };
 use byond_heap::{
 	debug_line, globals, logging,
-	resolve::{format_assoc_key, resolve_string},
+	resolve::resolve_string,
 	symbols::{self, ExtraCatalog, ScanUnit},
 };
 use parking_lot::Mutex;
@@ -163,16 +163,16 @@ fn debug_scan_report(phase: &str, report: &scanner::ScanReport) {
 				idx,
 				owner.held,
 			),
-			scanner::ListOwnerSlot::AssocValue { key_tag, key_data } => {
-				let key = unsafe { format_assoc_key(key_tag, key_data) };
-				debug_line!(
-					"{phase} list owner: holder_kind={} holder_id={} assoc_value key={} {}",
-					owner.holder_kind.as_str(),
-					owner.holder_id,
-					key,
-					owner.held,
-				);
-			}
+			// The key stays a number here: its text can be a player's key, and
+			// on Linux these lines go to the server's stderr. The findings the
+			// caller asks for carry the text.
+			scanner::ListOwnerSlot::AssocValue { key_tag, key_data } => debug_line!(
+				"{phase} list owner: holder_kind={} holder_id={} assoc_value key_tag=0x{key_tag:X} \
+				 key_data={key_data} {}",
+				owner.holder_kind.as_str(),
+				owner.holder_id,
+				owner.held,
+			),
 			scanner::ListOwnerSlot::AlistKey => debug_line!(
 				"{phase} list owner: holder_kind=alist holder_id={} key {}",
 				owner.holder_id,
@@ -419,6 +419,38 @@ fn try_install_hook() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::scanner::{Container, HolderKind, ListOwnerSlot, ScanReport};
+
+	/// List keys can be player keys, and debug lines go to the server's stderr.
+	#[test]
+	fn debug_lines_show_a_text_key_only_as_a_number() {
+		use byond_heap::test_heap::{PLANTED_TEXT, heap};
+		heap();
+		assert_eq!(unsafe { resolve_string(1) }.as_deref(), Some(PLANTED_TEXT));
+		let mut report = ScanReport::default();
+		for holder_kind in [HolderKind::List, HolderKind::Alist] {
+			report.list_owners.push(ListOwner {
+				holder_kind,
+				holder_id: 9,
+				type_id: u32::MAX,
+				var_name_id: u32::MAX,
+				slot: ListOwnerSlot::AssocValue {
+					key_tag: 6,
+					key_data: 1,
+				},
+				held: Container::List(7),
+			});
+		}
+		logging::clear();
+		debug_scan_report("live", &report);
+		let text = logging::drain().expect("the report writes lines");
+		assert!(!text.contains(PLANTED_TEXT), "{text}");
+		assert_eq!(
+			text.matches("assoc_value key_tag=0x6 key_data=1 list_id=7").count(),
+			2,
+			"{text}"
+		);
+	}
 
 	#[test]
 	fn only_the_game_thread_takes_the_arm() {
