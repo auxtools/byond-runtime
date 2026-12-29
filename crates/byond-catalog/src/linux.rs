@@ -2337,12 +2337,12 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 		hops: &[],
 		extract: Extract::Entry,
 	},
-	// Whole-function map phases, verified on Linux 516.1687 only.
+	// Whole-function map phases, verified on Linux 516.1694 only.
 	Recipe {
 		name: "send_maps_client",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2354,8 +2354,8 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_atom_deltas",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2367,8 +2367,8 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_mob_changes",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2380,8 +2380,8 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_turfmap",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2393,8 +2393,8 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_animations",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2406,8 +2406,8 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_maps_thread_dispatch",
 		versions: VersionRange {
-			min: 1687,
-			max: 1687,
+			min: 1694,
+			max: 1694,
 		},
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
@@ -2478,12 +2478,11 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	},
 ];
 
-// Only 1687: the string array layout, the register conventions and the bytes
-// the code patches replace were read on that build. Each mask is unique on
-// every local Linux build it matches; the ones that miss some say so.
+// Only 1694: the string array layout, the register conventions and the bytes
+// the code patches replace were checked on that build.
 const SPEEDUPS_RANGE: VersionRange = VersionRange {
-	min: 1687,
-	max: 1687,
+	min: 1694,
+	max: 1694,
 };
 
 // Wider than the patches: the turf slot probe only reads, and the recipes it
@@ -2867,7 +2866,7 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 			SignatureTreatment::NoOffset,
 			"8B 84 24 84 00 00 00 8B 08 85 C9 0F 84 27 02 00 00 8B 44 24 30 89 4C 24 44 89 E9 8B \
 			 6C 24 44 8B 10 31 C0 EB 0E 8D 76 00 83 C0 01 39 E8 0F 84 05 02 00 00 38 0C C2 75 F0 \
-			 39 5C C2 04 75 EA 8D B4 26 00 00 00 00 8D 76 00 83 EC 0C 56 E8 C7 3F 01 00",
+			 39 5C C2 04 75 EA 8D B4 26 00 00 00 00 8D 76 00 83 EC 0C 56 E8 ?? ?? ?? ??",
 		),
 		hops: &[],
 		extract: Extract::Offset(51),
@@ -2880,7 +2879,7 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 			SignatureTreatment::NoOffset,
 			"8B 84 24 84 00 00 00 8B 08 85 C9 0F 84 A7 00 00 00 8B 44 24 30 89 4C 24 20 89 E9 8B \
 			 6C 24 20 8B 10 31 C0 EB 0E 8D 76 00 83 C0 01 39 E8 0F 84 85 00 00 00 3A 0C C2 75 F0 \
-			 3B 5C C2 04 75 EA 8D B4 26 00 00 00 00 8D 76 00 83 EC 0C 56 E8 17 41 01 00",
+			 3B 5C C2 04 75 EA 8D B4 26 00 00 00 00 8D 76 00 83 EC 0C 56 E8 ?? ?? ?? ??",
 		),
 		hops: &[],
 		extract: Extract::Offset(51),
@@ -3190,25 +3189,27 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "obj_unlink_from_loc",
 		versions: SPEEDUPS_RANGE,
-		// regparm(1): `(eax=obj_id) -> i32`. Frame `sub esp, 0x20`.
+		// regparm(1): `(eax=obj_id) -> i32`. Anchored via its `push 2` caller
+		// because on 1694 its own `sub esp, 0x20` frame matches
+		// `mob_unlink_from_loc`.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"3B 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 57 56 53 89 C3 83 EC 20 A1 ?? ?? ?? ?? 8B 34 98 \
-			 85 F6 0F 84 ?? ?? ?? ?? 0F B6 06 83 E8 01 83 F8 03 76 11 83 C4 20",
+			"55 57 56 53 83 EC 2C F3 0F 7E 44 24 44 8D 6C 24 18 83 EC 04 0F 29 44 24 04 66 0F 7E \
+			 C6 66 0F 73 D0 20 66 0F 7E 44 24 18 66 0F 7E C3 6A 02 FF 74 24 48 55 E8",
 		),
-		hops: &[],
+		hops: &[2],
 		extract: Extract::Entry,
 	},
 	Recipe {
 		name: "mob_unlink_from_loc",
 		versions: SPEEDUPS_RANGE,
-		// regparm(1): `(eax=mob_id) -> i32`. Frame `sub esp, 0x30`.
+		// regparm(1): `(eax=mob_id) -> i32`. Anchored via its `push 3` caller.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"3B 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 57 56 53 89 C3 83 EC 30 A1 ?? ?? ?? ?? 8B 34 98 \
-			 85 F6 0F 84 ?? ?? ?? ?? 0F B6 06 83 E8 01 83 F8 03 76 11 83 C4 30",
+			"55 57 56 53 83 EC 2C F3 0F 7E 44 24 44 8D 6C 24 18 83 EC 04 0F 29 44 24 04 66 0F 7E \
+			 C6 66 0F 73 D0 20 66 0F 7E 44 24 18 66 0F 7E C3 6A 03 FF 74 24 48 55 E8",
 		),
-		hops: &[],
+		hops: &[2],
 		extract: Extract::Entry,
 	},
 	Recipe {
@@ -3242,10 +3243,10 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		// entry bounds check.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"3B 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 57 56 53 89 C3 83 EC 20 A1 ?? ?? ?? ?? 8B 34 98 \
-			 85 F6 0F 84 ?? ?? ?? ?? 0F B6 06 83 E8 01 83 F8 03 76 11 83 C4 20",
+			"55 57 56 53 83 EC 2C F3 0F 7E 44 24 44 8D 6C 24 18 83 EC 04 0F 29 44 24 04 66 0F 7E \
+			 C6 66 0F 73 D0 20 66 0F 7E 44 24 18 66 0F 7E C3 6A 02 FF 74 24 48 55 E8",
 		),
-		hops: &[],
+		hops: &[2],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
 	},
 	Recipe {
@@ -3255,10 +3256,10 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		// entry bounds check.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"3B 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 57 56 53 89 C3 83 EC 30 A1 ?? ?? ?? ?? 8B 34 98 \
-			 85 F6 0F 84 ?? ?? ?? ?? 0F B6 06 83 E8 01 83 F8 03 76 11 83 C4 30",
+			"55 57 56 53 83 EC 2C F3 0F 7E 44 24 44 8D 6C 24 18 83 EC 04 0F 29 44 24 04 66 0F 7E \
+			 C6 66 0F 73 D0 20 66 0F 7E 44 24 18 66 0F 7E C3 6A 03 FF 74 24 48 55 E8",
 		),
-		hops: &[],
+		hops: &[2],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
 	},
 	Recipe {
@@ -3667,14 +3668,14 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "uppertext_site",
 		versions: SPEEDUPS_RANGE,
-		// Non-empty `UpperText` (`0x74`) body inside `exec_proc` (`0x3994AD`,
-		// 94 bytes): `strdup`, UTF-8 flag check (`je` to
-		// `utf8_to_upper_inplace` branch), then byte-by-byte
-		// `islower`+`toupper` loop.
+		// Non-empty `UpperText` (`0x74`) body inside `exec_proc` (`0x3A330A`,
+		// 81 bytes): `strdup`, UTF-8 flag check (`je` to
+		// `utf8_to_upper_inplace`), then byte-by-byte `islower`+`toupper` loop
+		// falling straight into intern.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 48 FB FF FF 0F 84 36 79 00 00 \
-			 89 C6 0F B6 00 84 C0 0F 84 3A 79 00 00",
+			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 18 FB FF FF 0F 84 11 4B 00 00 \
+			 89 C6 0F B6 00 84 C0 74 2C",
 		),
 		hops: &[],
 		extract: Extract::Entry,
@@ -3682,14 +3683,14 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "lowertext_site",
 		versions: SPEEDUPS_RANGE,
-		// Non-empty `LowerText` (`0x75`) body inside `exec_proc` (`0x39A024`,
-		// 94 bytes): `strdup`, UTF-8 flag check (`je` to
-		// `utf8_to_lower_inplace` branch), then byte-by-byte
-		// `isupper`+`tolower` loop.
+		// Non-empty `LowerText` (`0x75`) body inside `exec_proc` (`0x3A3428`,
+		// 81 bytes): `strdup`, UTF-8 flag check (`je` to
+		// `utf8_to_lower_inplace`), then byte-by-byte `isupper`+`tolower` loop
+		// falling straight into intern.
 		anchor: Anchor::Signature(
 			SignatureTreatment::NoOffset,
-			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 48 FB FF FF 0F 84 93 6A 00 00 \
-			 89 C6 0F B6 00 84 C0 0F 84 97 6A 00 00",
+			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 18 FB FF FF 0F 84 4F 5E 00 00 \
+			 89 C6 0F B6 00 84 C0 74 2C",
 		),
 		hops: &[],
 		extract: Extract::Entry,

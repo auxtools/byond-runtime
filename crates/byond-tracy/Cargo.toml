@@ -22,7 +22,7 @@ cc = "1"
 
 [dependencies]
 vint64 = "1.0.1"
-auxtools = { git = "https://github.com/auxtools/auxtools", rev = "86e5f9efd481f72028fe46a670912b107836ec3d", features = ["internals"] }
+auxtools = { git = "https://github.com/auxtools/auxtools", rev = "3161d51a61ce50b00a886588e9ae3a43da3b345e", features = ["internals"] }
 retour = { version = "=0.4.0-alpha.4", default-features = false }
 rtrb = "0.4.0"
 serde = { version = "1", features = ["derive"] }

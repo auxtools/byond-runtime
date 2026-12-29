@@ -9,7 +9,7 @@ runtime, so one build works across BYOND versions.
 | `byond-heap` | The shared walk over BYOND's heap: objects, lists, strings, sleeping procs. byond-memprofile and datum-refscanner read the heap through it |
 | [`byond-memprofile`](crates/byond-memprofile/README.md) | A heap census: instance counts and bytes per type, lists named by their owner, snapshot diffs |
 | [`datum-refscanner`](crates/datum-refscanner/README.md) | Finds what still holds a reference to a datum, before or after a hard delete |
-| [`byond-speedups`](crates/byond-speedups/README.md) | DreamDaemon speed patches for 516.1687 Linux, plus a guard against players dropped with "Sequence number N expected but 42 received" |
+| [`byond-speedups`](crates/byond-speedups/README.md) | DreamDaemon speed patches for 516.1694 Linux, plus a guard against players dropped with "Sequence number N expected but 42 received" |
 | [`byond-tracy`](crates/byond-tracy/README.md) | A proc-level profiler that records `.utracy` captures for [rtracy3](https://github.com/auxtools/rtracy3) to replay into Tracy |
 | [`byond-world-cpu`](crates/byond-world-cpu/README.md) | Makes `world.cpu` and `world.map_cpu` return the newest per-tick sample instead of a 16-tick average, on 516.1659 to 516.1694 Linux |
 

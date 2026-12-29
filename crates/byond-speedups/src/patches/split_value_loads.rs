@@ -136,9 +136,9 @@ const VAR_READ_LOADS: [u8; 37] = [
 	0xFF, 0x74, 0x24, 0x60,                   // push [esp+60h] (now the low half)
 ];
 
-/// Raw `E8` scan counts on 1687. IDA's call xrefs are the same address sets.
+/// Raw `E8` scan counts on 1694. IDA's call xrefs are the same address sets.
 const INC_CALLS: usize = 324;
-const DEC_CALLS: usize = 803;
+const DEC_CALLS: usize = 804;
 const GET_VARIABLE_CALLS: usize = 61;
 
 /// How far into `ByondValue_DecRef` its call of `dec_ref_count` sits (+0x11C).

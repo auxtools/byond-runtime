@@ -11,7 +11,7 @@ use std::{
 };
 
 /// The build every exact-byte check in the code patches was read on.
-pub const CHECKED_BUILD: u32 = 1687;
+pub const CHECKED_BUILD: u32 = 1694;
 
 /// The opcode of a `call rel32`.
 pub const CALL: u8 = 0xE8;

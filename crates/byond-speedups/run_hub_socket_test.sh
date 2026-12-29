@@ -8,7 +8,7 @@
 # Exits non-zero unless every run printed exactly its expected lines.
 set -u
 
-BYOND_BIN="/usr/local/byond/bin"
+BYOND_BIN="${BYOND_BIN:-/usr/local/byond/bin}"
 NO_BUILD=0
 case "${1:-}" in
 --no-build) NO_BUILD=1 ;;
