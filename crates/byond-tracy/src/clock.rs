@@ -9,7 +9,10 @@ use std::{
 	env::{self, VarError},
 	fs, io,
 	path::Path,
-	sync::OnceLock,
+	sync::{
+		OnceLock,
+		atomic::{AtomicU8, Ordering},
+	},
 	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -53,11 +56,29 @@ impl Source {
 /// clock at the front of a capture, and Tracy dropped every zone after it.
 static SOURCE: OnceLock<Result<Source, String>> = OnceLock::new();
 
-pub fn source() -> Result<Source, &'static str> {
-	match SOURCE.get_or_init(pick) {
-		Ok(source) => Ok(*source),
-		Err(err) => Err(err),
+// Mirror of `SOURCE` for `now()`: reading one byte avoids the `OnceLock` +
+// `Result` niche checks on every zone begin and end.
+const FAST_UNSET: u8 = 0;
+const FAST_TSC: u8 = 1;
+const FAST_OS: u8 = 2;
+static FAST_SOURCE: AtomicU8 = AtomicU8::new(FAST_UNSET);
+
+fn fast_tag(source: Result<Source, &str>) -> u8 {
+	match source {
+		Ok(Source::Os) => FAST_OS,
+		// a bad override stops every capture from starting, so what `now()`
+		// reads then never reaches a file
+		Ok(Source::Tsc) | Err(_) => FAST_TSC,
 	}
+}
+
+pub fn source() -> Result<Source, &'static str> {
+	let result = match SOURCE.get_or_init(pick) {
+		Ok(source) => Ok(*source),
+		Err(err) => Err(err.as_str()),
+	};
+	FAST_SOURCE.store(fast_tag(result), Ordering::Relaxed);
+	result
 }
 
 fn pick() -> Result<Source, String> {
@@ -104,17 +125,29 @@ fn resolve_clock(env_val: Option<&str>, cfg: &TracyConfig) -> Result<Source, Str
 #[cfg(test)]
 pub fn use_for_test(source: Source) {
 	SOURCE.set(Ok(source)).unwrap();
+	FAST_SOURCE.store(fast_tag(Ok(source)), Ordering::Relaxed);
 }
 
 #[inline]
 pub fn now() -> u64 {
-	match source() {
-		Ok(Source::Os) => os_now(),
-		// a bad override stops every capture from starting, so what this reads
-		// then never reaches a file
-		Ok(Source::Tsc) | Err(_) => {
+	match FAST_SOURCE.load(Ordering::Relaxed) {
+		FAST_TSC => {
 			// SAFETY: this crate only builds for i686, and every x86 CPU BYOND
 			// runs on has had RDTSC since the Pentium
+			unsafe { std::arch::x86::_rdtsc() }
+		}
+		FAST_OS => os_now(),
+		_ => now_slow(),
+	}
+}
+
+#[cold]
+#[inline(never)]
+fn now_slow() -> u64 {
+	match source() {
+		Ok(Source::Os) => os_now(),
+		Ok(Source::Tsc) | Err(_) => {
+			// SAFETY: same as `now`
 			unsafe { std::arch::x86::_rdtsc() }
 		}
 	}

@@ -435,14 +435,22 @@ pub fn note_deopt() {
 
 #[unsafe(no_mangle)]
 extern "C" fn byond_tracy_zone_begin(loc: u32, kind: u8) -> u64 {
-	match kind {
-		0 => state().begin(Loc::Proc(ProcId::new(loc)), ZoneKind::Interpreted),
-		1 => state().begin(Loc::Proc(ProcId::new(loc)), ZoneKind::Resumed),
-		3 if loc == 0 => state().begin(Loc::Engine(EngineLoc::ServerTick), ZoneKind::Engine),
-		3 if loc == 1 => state().begin(Loc::Engine(EngineLoc::SendMaps), ZoneKind::Engine),
-		5 => state().begin(Loc::External(loc), ZoneKind::External),
-		_ => unreachable!("wrappers.cpp only sends kinds 0, 1 and 5, and engine locs 0 and 1"),
+	let s = state();
+	s.depth.set(s.depth.get() + 1);
+	let generation = s.generation.get();
+	if generation == 0 {
+		return 0;
 	}
+	let (loc, kind) = match kind {
+		0 => (Loc::Proc(ProcId::new(loc)), ZoneKind::Interpreted),
+		1 => (Loc::Proc(ProcId::new(loc)), ZoneKind::Resumed),
+		3 if loc == 0 => (Loc::Engine(EngineLoc::ServerTick), ZoneKind::Engine),
+		3 if loc == 1 => (Loc::Engine(EngineLoc::SendMaps), ZoneKind::Engine),
+		5 => (Loc::External(loc), ZoneKind::External),
+		_ => unreachable!("wrappers.cpp only sends kinds 0, 1 and 5, and engine locs 0 and 1"),
+	};
+	s.push(Record::Begin { loc, kind });
+	generation
 }
 
 #[unsafe(no_mangle)]

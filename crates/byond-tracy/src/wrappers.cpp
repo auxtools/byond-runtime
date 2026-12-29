@@ -13,7 +13,6 @@
 
 #include "zone_exit.hpp"
 #include <cstdint>
-#include <exception>
 
 #ifdef _WIN32
 #define LINUX_REGPARM2
@@ -111,11 +110,9 @@ extern "C" void byond_tracy_send_maps_hook() {
 #ifndef _WIN32
 	// Destroyed before `zone`, so any open HUD subzone closes inside send_maps.
 	struct SubzoneGuard {
-		int exceptions_at_open = std::uncaught_exceptions();
-		~SubzoneGuard() {
-			byond_tracy_maps_subzone_cleanup(std::uncaught_exceptions() > exceptions_at_open);
-		}
-	} subzone_guard;
+		const bool &returned;
+		~SubzoneGuard() { byond_tracy_maps_subzone_cleanup(!returned); }
+	} subzone_guard{zone.returned};
 #endif
 	zone.run([] { reinterpret_cast<SendMapsFn>(byond_tracy_send_maps_original)(); });
 }
