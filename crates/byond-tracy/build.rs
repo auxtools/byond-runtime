@@ -3,6 +3,7 @@ fn main() {
 	println!("cargo:rerun-if-changed=src/send_maps.cpp");
 	println!("cargo:rerun-if-changed=src/external.cpp");
 	println!("cargo:rerun-if-changed=src/erase.cpp");
+	println!("cargo:rerun-if-changed=src/zone_exit.hpp");
 	cc::Build::new()
 		.file("src/wrappers.cpp")
 		.file("src/send_maps.cpp")
