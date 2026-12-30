@@ -88,7 +88,7 @@ zone named and the per-proc call counts matching what the DM source calls.
 | Tick | A detour on `server_tick`, plus a frame mark at its entry |
 | Map send | A detour on `send_maps` |
 | `call_ext` into a native library | Detours on the functions that resolve and invoke it; see the `call_ext` zones section below |
-| Linux map-send phases | Six whole-function detours on Linux 516.1687; see the Linux map-send phases section below |
+| Linux map-send phases | Six whole-function detours on Linux 516.1687 and 516.1694; see the Linux map-send phases section below |
 | Hard delete (`del()`) | Detours on `erase_ref`, `erase_image_ref` and `scan_mem`; see the hard-delete zones section below |
 | String tree rebuild (Linux) | A detour on `rebalance_strings`; see the string tree rebuild section below |
 | Turf slot GC (Linux) | A detour on `turf_slot_gc`; see the turf slot plots section below |
@@ -151,7 +151,7 @@ is one hash lookup per call, even with no capture running. The names live in
 
 ## Linux map-send phases
 
-Linux 516.1687 captures include `map client send`, with nested `map update chunks`,
+Linux 516.1687 and 516.1694 captures include `map client send`, with nested `map update chunks`,
 `map changed turfs`, `map turf chunk info`, `map vis check`, `map turf loop`,
 `map atom changes`, `map mob changes`, `map turfmap updates`, and `map animations`
 zones. Atom changes is shared by several emission passes, so its name deliberately
@@ -169,7 +169,7 @@ time overlaps, so adding it together does not give the main thread's elapsed tim
 These zones use the bounded worker buffer and its gap recovery between clients;
 they do not read or enable BYOND's built-in SendMaps counters.
 
-The six whole-function detours install only on Linux 516.1687; every applicable
+The six whole-function detours install on Linux 516.1687 and 516.1694; every applicable
 address must resolve before installation starts, and a failure rolls the whole
 group back. The eleven sub-phase zones (`30..=40`) are optional call-site `rel32`
 patches inside `send_maps` and `send_maps_client`: every site checks its `0xE8`

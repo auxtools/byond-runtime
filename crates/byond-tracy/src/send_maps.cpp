@@ -1,4 +1,4 @@
-// Linux 516.1687 only. The register/stack splits are checked against both the
+// Linux 516.1687 and 516.1694 only. The register/stack splits are checked against both the
 // callers and the entry loads, not Hex-Rays' guessed vector arguments.
 #ifndef _WIN32
 #include <cstdint>
@@ -22,7 +22,7 @@ extern "C" {
 	void *byond_tracy_send_client_animations_original = nullptr;
 	void *byond_tracy_send_maps_thread_dispatch_original = nullptr;
 
-	// Call-site targets inside send_maps and send_maps_client (Linux 516.1687).
+	// Call-site targets inside send_maps and send_maps_client (Linux 516.1687 / 516.1694).
 	void *byond_tracy_map_changes_consume_target = nullptr;
 	void *byond_tracy_map_deleted_images_target = nullptr;
 	void *byond_tracy_map_hud_open_target = nullptr;

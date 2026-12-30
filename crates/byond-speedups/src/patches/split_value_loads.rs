@@ -136,10 +136,18 @@ const VAR_READ_LOADS: [u8; 37] = [
 	0xFF, 0x74, 0x24, 0x60,                   // push [esp+60h] (now the low half)
 ];
 
-/// Raw `E8` scan counts on 1694. IDA's call xrefs are the same address sets.
+/// Raw `E8` scan counts on 1687 and 1694. IDA's call xrefs are the same address
+/// sets.
 const INC_CALLS: usize = 324;
-const DEC_CALLS: usize = 804;
 const GET_VARIABLE_CALLS: usize = 61;
+
+fn dec_calls(build: u32) -> usize {
+	match build {
+		1687 => 803,
+		1694 => 804,
+		_ => unreachable!("checked_byond already gated the build"),
+	}
+}
 
 /// How far into `ByondValue_DecRef` its call of `dec_ref_count` sits (+0x11C).
 const DECREF_EXPORT_SPAN: usize = 0x400;
@@ -239,7 +247,7 @@ pub fn install_refcount(ctx: &InstallCtx) -> Result<(), String> {
 	if !code::switch_on("BYOND_SPEEDUPS_REFCOUNT_SPLIT_LOADS")? {
 		return Ok(());
 	}
-	let (module, _) = ctx.checked_byond(PATCH)?;
+	let (module, build) = ctx.checked_byond(PATCH)?;
 	let inc = ctx.resolve(AUXTOOLS_CATALOG, "inc_ref_count")?;
 	let dec = ctx.resolve(AUXTOOLS_CATALOG, "dec_ref_count")?;
 	let assign = ctx.resolve(SPEEDUPS_CATALOG, "value_slot_assign")?;
@@ -261,7 +269,7 @@ pub fn install_refcount(ctx: &InstallCtx) -> Result<(), String> {
 		));
 	}
 	let inc_sites = pinned_call_sites(module, inc, INC_CALLS, "inc_ref_count")?;
-	let dec_sites = pinned_call_sites(module, dec, DEC_CALLS, "dec_ref_count")?;
+	let dec_sites = pinned_call_sites(module, dec, dec_calls(build), "dec_ref_count")?;
 	ctx.pin_library()?;
 
 	let mut page = StubPage::new()?;

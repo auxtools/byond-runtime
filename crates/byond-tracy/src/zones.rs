@@ -42,7 +42,8 @@ pub enum EngineLoc {
 	SendClientTurfmap,
 	SendClientAnimations,
 	SendMapsThreadDispatch,
-	/// Linux 516.1687 sub-phases inside `send_maps` and `send_maps_client`.
+	/// Linux 516.1687 and 516.1694 sub-phases inside `send_maps` and
+	/// `send_maps_client`.
 	MapChangesConsume,
 	MapDeletedImages,
 	MapHudUpdate,

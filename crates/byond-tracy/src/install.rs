@@ -289,10 +289,12 @@ fn install_pathfind_step_dir(module: &Module, build: (u32, u32)) -> Result<RawDe
 }
 
 /// Optional call-site patches inside `send_maps` and `send_maps_client` on
-/// Linux 516.1687. Every site's opcode and original `rel32` is checked before
-/// any byte is written, so a conflicting patch leaves all 17 sites untouched.
+/// Linux 516.1687 and 516.1694. Every site's opcode and original `rel32` is
+/// checked before any byte is written, so a conflicting patch leaves all 17
+/// sites untouched.
 #[cfg(target_os = "linux")]
 fn install_map_subzones(
+	build: u32,
 	send_maps: usize,
 	send_maps_client: usize,
 ) -> Result<Vec<CallPatch>, String> {
@@ -304,123 +306,131 @@ fn install_map_subzones(
 		target: *mut *const c_void,
 	}
 
+	let expected = |r1687: u32, r1694: u32| -> i32 {
+		match build {
+			1687 => r1687 as i32,
+			1694 => r1694 as i32,
+			_ => unreachable!("caller checked build is 1687 or 1694"),
+		}
+	};
+
 	let sites = [
 		Site {
 			name: "map_changes_consume",
 			site: send_maps + 0x0035,
-			expected_rel32: 0xFFFA_98C6u32 as i32,
+			expected_rel32: expected(0xFFFA_98C6, 0xFFFA_9686),
 			wrapper: byond_tracy_map_changes_consume_call as *const (),
 			target: &raw mut byond_tracy_map_changes_consume_target,
 		},
 		Site {
 			name: "map_worker_callbacks_1",
 			site: send_maps + 0x0158,
-			expected_rel32: 0x0015_AA83u32 as i32,
+			expected_rel32: expected(0x0015_AA83, 0x0015_A8D3),
 			wrapper: byond_tracy_map_worker_callbacks_call as *const (),
 			target: &raw mut byond_tracy_map_worker_callbacks_target,
 		},
 		Site {
 			name: "map_worker_callbacks_2",
 			site: send_maps + 0x0164,
-			expected_rel32: 0x0015_AA77u32 as i32,
+			expected_rel32: expected(0x0015_AA77, 0x0015_A8C7),
 			wrapper: byond_tracy_map_worker_callbacks_call as *const (),
 			target: &raw mut byond_tracy_map_worker_callbacks_target,
 		},
 		Site {
 			name: "map_deleted_images_1",
 			site: send_maps + 0x022C,
-			expected_rel32: 0xFFFE_7F9Fu32 as i32,
+			expected_rel32: expected(0xFFFE_7F9F, 0xFFFE_7F9F),
 			wrapper: byond_tracy_map_deleted_images_call as *const (),
 			target: &raw mut byond_tracy_map_deleted_images_target,
 		},
 		Site {
 			name: "map_hud_open",
 			site: send_maps + 0x0360,
-			expected_rel32: 0x000C_F1DBu32 as i32,
+			expected_rel32: expected(0x000C_F1DB, 0x000C_F04B),
 			wrapper: byond_tracy_map_hud_open_call as *const (),
 			target: &raw mut byond_tracy_map_hud_open_target,
 		},
 		Site {
 			name: "map_deleted_images_2",
 			site: send_maps + 0x070E,
-			expected_rel32: 0xFFFE_7ABDu32 as i32,
+			expected_rel32: expected(0xFFFE_7ABD, 0xFFFE_7ABD),
 			wrapper: byond_tracy_map_deleted_images_call as *const (),
 			target: &raw mut byond_tracy_map_deleted_images_target,
 		},
 		Site {
 			name: "map_statpanel_1",
 			site: send_maps + 0x0795,
-			expected_rel32: 0xFFFE_8936u32 as i32,
+			expected_rel32: expected(0xFFFE_8936, 0xFFFE_8936),
 			wrapper: byond_tracy_map_statpanel_call as *const (),
 			target: &raw mut byond_tracy_map_statpanel_target,
 		},
 		Site {
 			name: "map_hud_close",
 			site: send_maps + 0x0920,
-			expected_rel32: 0x0012_B39Bu32 as i32,
+			expected_rel32: expected(0x0012_B39B, 0x0012_B16B),
 			wrapper: byond_tracy_map_hud_close_call as *const (),
 			target: &raw mut byond_tracy_map_hud_close_target,
 		},
 		Site {
 			name: "map_statpanel_2",
 			site: send_maps + 0x097A,
-			expected_rel32: 0xFFFE_8751u32 as i32,
+			expected_rel32: expected(0xFFFE_8751, 0xFFFE_8751),
 			wrapper: byond_tracy_map_statpanel_call as *const (),
 			target: &raw mut byond_tracy_map_statpanel_target,
 		},
 		Site {
 			name: "map_client_prep",
 			site: send_maps + 0x09DF,
-			expected_rel32: 0xFFFF_1B3Cu32 as i32,
+			expected_rel32: expected(0xFFFF_1B3C, 0xFFFF_1B3C),
 			wrapper: byond_tracy_map_client_prep_call as *const (),
 			target: &raw mut byond_tracy_map_client_prep_target,
 		},
 		Site {
 			name: "map_statpanel_3",
 			site: send_maps + 0x0EA5,
-			expected_rel32: 0xFFFE_8226u32 as i32,
+			expected_rel32: expected(0xFFFE_8226, 0xFFFE_8226),
 			wrapper: byond_tracy_map_statpanel_call as *const (),
 			target: &raw mut byond_tracy_map_statpanel_target,
 		},
 		Site {
 			name: "map_vis_check_open",
 			site: send_maps_client + 0x0213,
-			expected_rel32: 0xFFFF_1A28u32 as i32,
+			expected_rel32: expected(0xFFFF_1A28, 0xFFFF_1A28),
 			wrapper: byond_tracy_map_vis_check_open_call as *const (),
 			target: &raw mut byond_tracy_map_vis_check_open_target,
 		},
 		Site {
 			name: "map_turf_loop_open",
 			site: send_maps_client + 0x067D,
-			expected_rel32: 0xFFF8_9FDEu32 as i32,
+			expected_rel32: expected(0xFFF8_9FDE, 0xFFF8_9D8E),
 			wrapper: byond_tracy_map_turf_loop_open_call as *const (),
 			target: &raw mut byond_tracy_map_turf_loop_open_target,
 		},
 		Site {
 			name: "map_turf_chunk_info",
 			site: send_maps_client + 0x0A65,
-			expected_rel32: 0xFFFF_CFD6u32 as i32,
+			expected_rel32: expected(0xFFFF_CFD6, 0xFFFF_CFD6),
 			wrapper: byond_tracy_map_turf_chunk_info_call as *const (),
 			target: &raw mut byond_tracy_map_turf_chunk_info_target,
 		},
 		Site {
 			name: "map_update_chunks",
 			site: send_maps_client + 0x0BB3,
-			expected_rel32: 0xFFFA_3628u32 as i32,
+			expected_rel32: expected(0xFFFA_3628, 0xFFFA_3418),
 			wrapper: byond_tracy_map_update_chunks_call as *const (),
 			target: &raw mut byond_tracy_map_update_chunks_target,
 		},
 		Site {
 			name: "map_changed_turfs",
 			site: send_maps_client + 0x0D02,
-			expected_rel32: 0xFFFF_D319u32 as i32,
+			expected_rel32: expected(0xFFFF_D319, 0xFFFF_D319),
 			wrapper: byond_tracy_map_changed_turfs_call as *const (),
 			target: &raw mut byond_tracy_map_changed_turfs_target,
 		},
 		Site {
 			name: "map_movables_close",
 			site: send_maps_client + 0x10B0,
-			expected_rel32: 0x0012_DE8Bu32 as i32,
+			expected_rel32: expected(0x0012_DE8B, 0x0012_DC5B),
 			wrapper: byond_tracy_map_movables_close_call as *const (),
 			target: &raw mut byond_tracy_map_movables_close_target,
 		},
@@ -525,7 +535,7 @@ pub(crate) fn install() -> Result<(), String> {
 				&raw mut byond_tracy_ext_func_invoke_original,
 			),
 		]);
-		if build == (516, 1687) {
+		if matches!(build, (516, 1687 | 1694)) {
 			targets.extend([
 				(
 					"send_maps_client",
@@ -588,8 +598,8 @@ pub(crate) fn install() -> Result<(), String> {
 	#[cfg(target_os = "linux")]
 	let (call_patches, skipped) = {
 		let call_patches = match (send_maps_addr, send_maps_client_addr) {
-			(Some(send_maps), Some(send_maps_client)) if build == (516, 1687) => {
-				match install_map_subzones(send_maps, send_maps_client) {
+			(Some(send_maps), Some(send_maps_client)) if matches!(build, (516, 1687 | 1694)) => {
+				match install_map_subzones(build.1, send_maps, send_maps_client) {
 					Ok(patches) => patches,
 					Err(err) => {
 						skipped.push(err);

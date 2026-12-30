@@ -2337,11 +2337,11 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 		hops: &[],
 		extract: Extract::Entry,
 	},
-	// Whole-function map phases, verified on Linux 516.1694 only.
+	// Whole-function map phases, verified on Linux 516.1687..=1694.
 	Recipe {
 		name: "send_maps_client",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2354,7 +2354,7 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_atom_deltas",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2367,7 +2367,7 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_mob_changes",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2380,7 +2380,7 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_turfmap",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2393,7 +2393,7 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_client_animations",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2406,7 +2406,7 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	Recipe {
 		name: "send_maps_thread_dispatch",
 		versions: VersionRange {
-			min: 1694,
+			min: 1687,
 			max: 1694,
 		},
 		anchor: Anchor::Signature(
@@ -2478,10 +2478,10 @@ pub const TRACY_CATALOG: &[Recipe] = &[
 	},
 ];
 
-// Only 1694: the string array layout, the register conventions and the bytes
-// the code patches replace were checked on that build.
+// Checked on 1687 and 1694 (and every local build in between where listed):
+// `byond-speedups` itself gates exact-byte patches to 1687 and 1694.
 const SPEEDUPS_RANGE: VersionRange = VersionRange {
-	min: 1694,
+	min: 1687,
 	max: 1694,
 };
 
@@ -3667,7 +3667,28 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 	},
 	Recipe {
 		name: "uppertext_site",
-		versions: SPEEDUPS_RANGE,
+		versions: VersionRange {
+			min: 1687,
+			max: 1687,
+		},
+		// Non-empty `UpperText` (`0x74`) body inside `exec_proc` (`0x3994AD`,
+		// 94 bytes): `strdup`, UTF-8 flag check (`je` to
+		// `utf8_to_upper_inplace` branch), then byte-by-byte
+		// `islower`+`toupper` loop.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 48 FB FF FF 0F 84 36 79 00 00 \
+			 89 C6 0F B6 00 84 C0 0F 84 3A 79 00 00",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "uppertext_site",
+		versions: VersionRange {
+			min: 1694,
+			max: 1694,
+		},
 		// Non-empty `UpperText` (`0x74`) body inside `exec_proc` (`0x3A330A`,
 		// 81 bytes): `strdup`, UTF-8 flag check (`je` to
 		// `utf8_to_upper_inplace`), then byte-by-byte `islower`+`toupper` loop
@@ -3682,7 +3703,28 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 	},
 	Recipe {
 		name: "lowertext_site",
-		versions: SPEEDUPS_RANGE,
+		versions: VersionRange {
+			min: 1687,
+			max: 1687,
+		},
+		// Non-empty `LowerText` (`0x75`) body inside `exec_proc` (`0x39A024`,
+		// 94 bytes): `strdup`, UTF-8 flag check (`je` to
+		// `utf8_to_lower_inplace` branch), then byte-by-byte
+		// `isupper`+`tolower` loop.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 80 7F 1C 02 89 85 48 FB FF FF 0F 84 93 6A 00 00 \
+			 89 C6 0F B6 00 84 C0 0F 84 97 6A 00 00",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "lowertext_site",
+		versions: VersionRange {
+			min: 1694,
+			max: 1694,
+		},
 		// Non-empty `LowerText` (`0x75`) body inside `exec_proc` (`0x3A3428`,
 		// 81 bytes): `strdup`, UTF-8 flag check (`je` to
 		// `utf8_to_lower_inplace`), then byte-by-byte `isupper`+`tolower` loop

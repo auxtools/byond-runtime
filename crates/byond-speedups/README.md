@@ -1,7 +1,7 @@
 # byond-speedups
 
 DreamDaemon speed patches that have nothing to do with compiling procs, all on
-516.1694 Linux:
+516.1687 and 516.1694 Linux:
 
 - a cheaper string tree rebuild;
 - the ref count and var read functions reading a value argument as two halves
