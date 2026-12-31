@@ -43,6 +43,8 @@
 //! - a per-client map update divisor setter (`patches::client_update_divisor`,
 //!   via `byond_speedups_set_client_update_divisor` /
 //!   `byond_speedups_get_client_update_divisor`);
+//! - parallel read-only Part 2 scanning for hard-delete `scan_mem`
+//!   (`patches::scan_mem`, 516.1687 Linux);
 //! - not a speedup: a guard that stops a stale player connection from taking
 //!   over the hub connection's socket, which drops other players with a
 //!   sequence number error (`patches::hub_socket_guard`).

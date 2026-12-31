@@ -54,6 +54,7 @@ pub(crate) struct SpeedupsConfig {
 	turf_slot_hash: Option<ModeValue>,
 	appearance_hash: Option<ModeValue>,
 	client_notify: Option<ModeValue>,
+	scan_mem: Option<ModeValue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +160,7 @@ impl SpeedupsConfig {
 			"BYOND_SPEEDUPS_TURF_SLOT_HASH" => self.turf_slot_hash,
 			"BYOND_SPEEDUPS_APPEARANCE_HASH" => self.appearance_hash,
 			"BYOND_SPEEDUPS_CLIENT_NOTIFY" => self.client_notify,
+			"BYOND_SPEEDUPS_SCAN_MEM" => self.scan_mem,
 			_ => None,
 		};
 		value.map(|v| v.0)
@@ -200,25 +202,36 @@ pub(crate) fn resolve_switch_on(
 	}
 }
 
-pub(crate) fn resolve_mode(
+pub(crate) fn resolve_mode_with_default(
 	var: &str,
 	env_val: Option<&str>,
 	cfg: &SpeedupsConfig,
+	default: Mode,
 ) -> Result<Mode, String> {
 	match env_val {
 		Some("on") => Ok(Mode::On),
 		Some("check") => Ok(Mode::Check),
 		Some("off") => Ok(Mode::Off),
-		Some("") | None => Ok(cfg.mode(var).unwrap_or(Mode::On)),
+		Some("") | None => Ok(cfg.mode(var).unwrap_or(default)),
 		Some(other) => Err(format!("{var} must be on, check or off, not {other:?}")),
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{SpeedupsConfig, load_from_path, parse_toml, resolve_mode, resolve_switch_on};
+	use super::{
+		SpeedupsConfig, load_from_path, parse_toml, resolve_mode_with_default, resolve_switch_on,
+	};
 	use crate::code::Mode;
 	use std::path::Path;
+
+	fn resolve_mode(
+		var: &str,
+		env_val: Option<&str>,
+		cfg: &SpeedupsConfig,
+	) -> Result<Mode, String> {
+		resolve_mode_with_default(var, env_val, cfg, Mode::On)
+	}
 
 	#[test]
 	fn missing_file_uses_defaults() {
@@ -227,6 +240,10 @@ mod tests {
 		assert_eq!(
 			resolve_mode("BYOND_SPEEDUPS_PROCSHARE", None, &cfg).unwrap(),
 			Mode::On
+		);
+		assert_eq!(
+			resolve_mode_with_default("BYOND_SPEEDUPS_SCAN_MEM", None, &cfg, Mode::Off).unwrap(),
+			Mode::Off
 		);
 	}
 
@@ -246,6 +263,7 @@ mod tests {
 			map-track-index = "check"
 			turf-slot-hash = false
 			sight-cache = true
+			scan-mem = "check"
 			"#,
 		)
 		.unwrap();
@@ -269,6 +287,10 @@ mod tests {
 		assert_eq!(
 			resolve_mode("BYOND_SPEEDUPS_SIGHT_CACHE", None, &cfg).unwrap(),
 			Mode::On
+		);
+		assert_eq!(
+			resolve_mode_with_default("BYOND_SPEEDUPS_SCAN_MEM", None, &cfg, Mode::Off).unwrap(),
+			Mode::Check
 		);
 	}
 

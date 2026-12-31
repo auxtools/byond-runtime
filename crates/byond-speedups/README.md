@@ -44,6 +44,8 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR`) exposing
   `byond_speedups_set_client_update_divisor` and
   `byond_speedups_get_client_update_divisor`;
+- parallel read-only Part 2 scanning for hard-delete `scan_mem`
+  (`scan_mem`, `BYOND_SPEEDUPS_SCAN_MEM`, 516.1687 Linux, default `off`);
 - not a speedup: a guard against innocent players being dropped with "Sequence number N
   expected but 42 received" (a rewrite of dmfast's `hubsock` that covers more sites).
 
@@ -656,7 +658,11 @@ switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`,
 `BYOND_SPEEDUPS_PROCSHARE`, `BYOND_SPEEDUPS_PATHFIND`, `BYOND_SPEEDUPS_SIGHT_CACHE`,
 `BYOND_SPEEDUPS_OVERLAY_BATCH`, `BYOND_SPEEDUPS_ICON_BLEND`,
 `BYOND_SPEEDUPS_ICON_COLOR`, `BYOND_SPEEDUPS_ICON_EXTRACT`, `BYOND_SPEEDUPS_ICON_RSC`,
-`BYOND_SPEEDUPS_TEXT_CI`, and `BYOND_SPEEDUPS_TURF_SLOT_HASH` take the same three values. The other seven (including `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR`) take `on`
+`BYOND_SPEEDUPS_TEXT_CI`, `BYOND_SPEEDUPS_TURF_SLOT_HASH`, `BYOND_SPEEDUPS_APPEARANCE_HASH`,
+`BYOND_SPEEDUPS_CLIENT_NOTIFY`, and `BYOND_SPEEDUPS_SCAN_MEM` (which defaults to `off` until a
+live `check` round passes and 516.1694 is wired; `BYOND_SPEEDUPS_SCAN_MEM_THREADS` caps its
+worker count, default `available_parallelism().min(16)`) take the same three values. The other
+seven (including `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR`) take `on`
 (also unset) or `off`, with the same rule.
 
 Every switch can also be set in `byond-runtime.toml` in DreamDaemon's working
@@ -737,9 +743,13 @@ and `text_ci_mode`,
 `text_ci_mismatches`. Then `turf_slot_hash_mode`, `turf_slot_hash_installed`,
 `turf_slot_hash_hits`, `turf_slot_hash_misses`, `turf_slot_hash_free_reused`,
 `turf_slot_hash_frees`, `turf_slot_hash_resets`, `turf_slot_hash_checked`, and
-`turf_slot_hash_mismatched`. Then `appearance_hash_*`, `client_notify_*`, and
+`turf_slot_hash_mismatched`. Then `appearance_hash_*`, `client_notify_*`,
 `client_update_divisor`, `client_update_divisor_sets`,
-`client_update_divisor_client_msgs`, and `client_update_divisor_client_overrides`.
+`client_update_divisor_client_msgs`, `client_update_divisor_client_overrides`,
+and `scan_mem_mode`, `scan_mem_installed`, `scan_mem_threads`,
+`scan_mem_calls`, `scan_mem_early_exits`, `scan_mem_full_scans`,
+`scan_mem_fallbacks`, `scan_mem_part2_us`, `scan_mem_check_ok`, and
+`scan_mem_check_mismatches`.
 
 ## Batched overlay and underlay updates
 
@@ -1079,6 +1089,52 @@ Setting a divisor above `1` also slows the periodic full-refresh cadence in
 across ticks can reduce how many clients are due together for the map worker
 pool. With `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR=on` and no calls to the
 setter, every slot has `server = 1` and behavior is unchanged.
+
+## Parallel hard-delete `scan_mem`
+
+During a hard delete (`erase_ref` calling `scan_mem(..., 8)`), Part 1 scans
+active proc frames, clients, suspended procs, savefiles, and globals (~1-3 ms),
+and Part 2 scans `atom_b`, `atom_a`, `area`, `datum`, `image` (plus `image+52`),
+`list` (assoc values and vectors), `alist`, pending destructor queues, move
+caches, filter handles (1687), and `turf_var_table` - ~98% of the 136-257 ms
+hard-delete freeze on SS13 servers.
+
+`scan_mem` (`BYOND_SPEEDUPS_SCAN_MEM`, `on`/`check`/`off`, default `off`,
+516.1687 Linux only) patches `scan_mem_part2_site + 0x13` (leaving `scan_mem`'s
+prologue untouched so `byond-tracy` coexists in either load order):
+
+- keeps Part 1 and all non-`flags == 8` callers (`map_resize`, etc.) 100% stock;
+- on the game thread (`byond::on_game_thread()`), runs Part 2 read-only across
+  a lazy-spawned persistent worker pool (`BYOND_SPEEDUPS_SCAN_MEM_THREADS`,
+  default `available_parallelism().min(16)`) in three early-exiting waves
+  (Stages 1-5, Stages 6-7 with dense low list IDs scheduled first in fine
+  chunks, Stages 8-10 inline on the game thread, Stage 11 `turf_var_table`),
+  then applies collected hits in exact stock order on the game thread and tears
+  down `scan_mem`'s frame cleanly without throwing C++ exceptions across Rust;
+- in `check` mode, runs the full read-only scan, biases
+  `erasure_current_refcount` by `0x1000_0000` so stock Part 2 runs to
+  completion without throwing, restores the real refcount at the `sub_2E7660`
+  tail-jump, and asserts exact decrement parity, zero false positives,
+  `pending_destructor_queue_a` detach parity, and zero surviving writable hits
+  on rescan.
+
+Verified on 516.1687 Linux:
+- Unit tests over synthetic in-memory tables covering all 11 stages, proxy tags,
+  early exit, refcount leaks and undercounts, duplicate vector slots, `/alist`
+  key+val removal, `image+52` list-ID non-writes and `NO_ID`, 1-vs-4 thread
+  parity, plus `iced-x86` decoding and stack-alignment execution tests for both
+  stubs.
+- Live headless test world (`run_tests.sh`, `off`/`on`/`check` + reboot): 232
+  checked Part 2 calls, 0 mismatches, 0 fallbacks, identical digests across all
+  three modes.
+- Coexistence with `byond-tracy` in both load orders (`speedups` first and
+  `tracy` first) in `on` and `check` modes: both init `"SUCCESS"`, `e:scan_mem{ }`
+  closes cleanly without unwinding.
+- Local synthetic benchmark (1M lists, 300k datums, 200k turf vars, 15 full
+  hard deletes, AMD Ryzen 9 5900X): stock 18.4 ms/del -> `on` 14.7 ms (1t),
+  8.3 ms (4t, 2.21x), 7.3 ms (8t, 2.51x), 7.9 ms (12t, 2.34x), with `check`
+  passing 15/15 (0 mismatches); Wave 1 alone (200k datums in L3) scaled 5.92x
+  at 12 threads (47.0 ms -> 7.9 ms).
 
 ## Testing
 

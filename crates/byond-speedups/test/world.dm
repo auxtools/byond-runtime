@@ -545,12 +545,13 @@
 	var/text_ci = speedups_text_ci()
 	var/turf_slot_hash = speedups_turf_slot_hash()
 	var/appearance_hash = speedups_appearance_hash()
+	var/scan_mem = speedups_scan_mem()
 
 	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
 	world.log << "SPEEDUPS_TEST_MODE: [mode]"
 	world.log << "SPEEDUPS_TEST_STATS: [stats]"
 	world.log << "SPEEDUPS_TEST_LOOKUPS: [count] strings, [misses] not found again"
-	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_color];[icon_extract];[icon_rsc];[text_ci];[turf_slot_hash];[appearance_hash]"
+	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_color];[icon_extract];[icon_rsc];[text_ci];[turf_slot_hash];[appearance_hash];[scan_mem]"
 
 	var/failures = 0
 	failures += speedups_expect(misses == 0, "[misses] of [count] strings were not found again")
@@ -688,6 +689,21 @@
 		failures += speedups_expect(speedups_stat(stats, "client_notify_installed") == 1, "client_notify did not install")
 		failures += speedups_expect(speedups_stat(stats, "client_notify_image_empty") > 0, "client_notify saw 0 empty image notifies")
 		failures += speedups_expect(speedups_stat(stats, "client_notify_mismatched") == 0, "client_notify disagreed with stock")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_installed") == 1, "scan_mem did not install")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_calls") > 0, "scan_mem saw 0 Part 2 calls")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_fallbacks") == 0, "scan_mem fell back unexpectedly")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_check_mismatches") == 0, "scan_mem disagreed with stock")
+		if(mode == "check")
+			failures += speedups_expect(speedups_stat(stats, "scan_mem_check_ok") > 0, "scan_mem checked 0 calls in check mode")
+	failures += speedups_expect(findtext(scan_mem, "d_vars=111111"), "scan_mem VarBlocks did not clear: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "d_img52=111"), "scan_mem image+52 Values did not clear: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "d_list=111/v1/"), "scan_mem list values did not clear: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "d_alist=18->16/11/av_1"), "scan_mem alist keys/vals did not clear: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "d_turf=11"), "scan_mem turf vars did not clear: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "mo=mob_contents_assoc/obj_overlays_assoc/1"), "scan_mem proxy assoc keys wrong: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "outer_del_cleared=1"), "scan_mem skipped mid-Del() datum: [scan_mem]")
+	failures += speedups_expect(findtext(scan_mem, "cascade_cleared=1"), "scan_mem cascading queue_a delete failed: [scan_mem]")
+	if(mode != "off")
 		failures += speedups_expect(speedups_stat(stats, "client_update_divisor") == 1, "client_update_divisor did not install")
 		failures += speedups_expect(call_ext(speedups_dll(), "byond_speedups_set_client_update_divisor")("\ref[world]", "2") != "", "set accepted non-client ref")
 		failures += speedups_expect(call_ext(speedups_dll(), "byond_speedups_set_client_update_divisor")("\[0x5000000]", "0") != "", "set accepted zero divisor")
@@ -703,6 +719,8 @@
 		failures += speedups_expect(speedups_stat(stats, "appearance_hash_installed") == 0, "appearance_hash installed when off")
 		failures += speedups_expect(speedups_stat(stats, "appearance_hash_hits") == 0, "appearance_hash counted hits when off")
 		failures += speedups_expect(speedups_stat(stats, "client_notify_installed") == 0, "client_notify installed when off")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_installed") == 0, "scan_mem installed when off")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_calls") == 0, "scan_mem counted calls when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_installed") == 0, "icon_blend installed when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_icon_hits") == 0, "icon_blend counted icon hits when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_col_hits") == 0, "icon_blend counted col hits when off")
@@ -763,10 +781,17 @@
 	post_t.luminosity = 3
 	post_t.luminosity = 0
 	var/list/post_reboot_v = view(4, post_t)
+	// Exercise hard-delete `scan_mem` across a world reboot too
+	var/datum/speedups_scan_holder/reboot_target = new
+	var/list/reboot_list = list(reboot_target)
+	reboot_list[reboot_target] = "after_reboot"
+	post_t.speedups_mark = reboot_target
+	del(reboot_target)
 	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
 	world.log << "SPEEDUPS_TEST_REBOOT_STATS: [stats]"
 	var/failures = speedups_expect(proc_names == before, "proc lookups answered differently after the reboot")
 	failures += speedups_expect(length(post_reboot_v) > 0, "view() empty after reboot")
+	failures += speedups_expect(isnull(reboot_list[1]) && isnull(post_t.speedups_mark), "scan_mem failed to clear refs after reboot")
 	if(mode != "off")
 		failures += speedups_expect(speedups_stat(stats, "sight_cache_mismatches") == 0, "sight_cache mismatched after reboot")
 		failures += speedups_expect(speedups_stat(stats, "turf_slot_hash_resets") > 0, "turf_slot_hash did not reset on world teardown")
@@ -774,6 +799,7 @@
 		failures += speedups_expect(speedups_stat(stats, "appearance_hash_resets") > 0, "appearance_hash did not reset on world teardown")
 		failures += speedups_expect(speedups_stat(stats, "appearance_hash_mismatched") == 0, "appearance_hash mismatched after reboot")
 		failures += speedups_expect(speedups_stat(stats, "client_notify_mismatched") == 0, "client_notify mismatched after reboot")
+		failures += speedups_expect(speedups_stat(stats, "scan_mem_check_mismatches") == 0, "scan_mem mismatched after reboot")
 	failures += speedups_procshare_stats(mode, stats)
 	if(mode != "off")
 		failures += speedups_expect(speedups_stat(stats, "procshare_merges") > 0, "no table was merged through procshare after the reboot")
@@ -1545,3 +1571,164 @@
 	del(a)
 	del(b)
 	return "appearance_hash [length(rows)] [md5(jointext(rows, ";"))]"
+
+/datum/speedups_scan_holder
+	var/held
+	var/held2
+
+/mob/speedups_scan_holder
+	var/held
+
+/obj/speedups_scan_holder
+	var/held
+
+/area/speedups_scan_holder
+	var/held
+
+/image/speedups_scan_holder
+	var/held
+
+/datum/speedups_scan_outer
+	var/inner_ref
+	var/list/report
+
+/datum/speedups_scan_outer/Del()
+	if(inner_ref)
+		del(inner_ref)
+		report += "outer_del_cleared=[isnull(inner_ref)]"
+	return ..()
+
+/datum/speedups_scan_cascade
+	var/next_target
+	var/list/report
+
+/datum/speedups_scan_cascade/Del()
+	if(next_target)
+		var/t = next_target
+		next_target = null
+		del(t)
+		report += "cascade_cleared=[isnull(t)]"
+	return ..()
+
+// Exercises `BYOND_SPEEDUPS_SCAN_MEM` across every Part 2 holder class:
+// mob/obj/area/datum/image VarBlocks, `image+52` Values, proxy refs
+// (`mob.contents`, `obj.overlays`, `datum.vars`) in vars and `/list` assoc
+// keys, `/list` duplicate vector elements and 2-child assoc trees, `/alist`
+// keys and values (including same-node key+val), mid-`/Del()` datum refs,
+// turf vars, filter handles, and nested cascading `del()` through
+// `pending_destructor_queue_a`. Also pads datum/list tables past 2,048 entries
+// so worker threads run in parallel across all three waves.
+/proc/speedups_scan_mem()
+	var/list/rows = list()
+
+	// Pad datum and list tables past the 2,048-entry chunk size so multi-chunk
+	// parallel work stealing runs in Waves 1 and 2 as well as Wave 3.
+	var/list/pad_datums = list()
+	var/list/pad_lists = list()
+	for(var/i in 1 to 2600)
+		pad_datums += new /datum/speedups_scan_holder
+		pad_lists += list(i, "pad_[i]")
+
+	var/turf/t1 = locate(4, 4, 1)
+	var/turf/t2 = locate(5, 4, 1)
+	var/datum/speedups_scan_holder/target_d = new
+	var/mob/speedups_scan_holder/target_m = new(t1)
+	var/obj/speedups_scan_holder/target_o = new(t1)
+
+	// Stages 1-5: mob, obj, area, datum, image VarBlocks + `image+52`.
+	var/mob/speedups_scan_holder/h_mob = new(t1)
+	var/obj/speedups_scan_holder/h_obj = new(t1)
+	var/area/speedups_scan_holder/h_area = new
+	var/datum/speedups_scan_holder/h_datum = new
+	var/image/speedups_scan_holder/h_img = new('speedups.dmi', t1, "base")
+	h_mob.held = target_d
+	h_obj.held = target_d
+	h_area.held = target_d
+	h_datum.held = target_d
+	h_datum.held2 = target_d.vars
+	h_img.held = target_d
+	h_img.overlays += image('speedups.dmi', icon_state = "s1")
+	h_img.mouse_over_pointer = target_d
+	h_img.mouse_drag_pointer = target_d
+	h_img.mouse_drop_pointer = target_d
+
+	// Stage 6: `/list` with 2-child assoc tree, matching assoc values,
+	// duplicate vector elements, and proxy-tag assoc keys.
+	var/list/L = list()
+	for(var/k in 1 to 12)
+		L["k[k]"] = (k == 4 || k == 9) ? target_d : "v[k]"
+	L += target_d
+	L += target_d
+	L[target_d] = "base_assoc"
+	L[target_d.vars] = "proxy_assoc"
+	L[target_m.contents] = "mob_contents_assoc"
+	L[target_o.overlays] = "obj_overlays_assoc"
+	L["tail"] = target_d
+
+	// Stage 7: `/alist` with same-node key+val match, proxy key match,
+	// value-only matches, and padding keys to form 2-child RB-tree nodes.
+	var/alist/A = alist()
+	for(var/k in 1 to 16)
+		A["ak_[k]"] = (k == 5 || k == 11) ? target_d : "av_[k]"
+	A[target_d] = target_d
+	A[target_d.vars] = "alist_proxy_key"
+	var/alist_len_before = length(A)
+
+	// Stage 11: turf vars.
+	t1.speedups_mark = target_d
+	t2.speedups_mark = target_d.vars
+
+	// Hard-delete `target_d`, `target_m`, and `target_o` (plus filter handle
+	// on `target_o` for Stage 10).
+	target_o.filters = filter(type = "drop_shadow", x = 1, y = 1, size = 2, color = "#000000")
+	var/list/filt_keep = list(target_o.filters[1])
+
+	del(target_d)
+	rows += "d_vars=[isnull(h_mob.held)][isnull(h_obj.held)][isnull(h_area.held)][isnull(h_datum.held)][isnull(h_datum.held2)][isnull(h_img.held)]"
+	rows += "d_img52=[isnull(h_img.mouse_over_pointer)][isnull(h_img.mouse_drag_pointer)][isnull(h_img.mouse_drop_pointer)]"
+	rows += "d_list=[isnull(L["k4"])][isnull(L["k9"])][isnull(L["tail"])]/[L["k1"]]/[length(L)]"
+	rows += "d_alist=[alist_len_before]->[length(A)]/[isnull(A["ak_5"])][isnull(A["ak_11"])]/[A["ak_1"]]"
+	rows += "d_turf=[isnull(t1.speedups_mark)][isnull(t2.speedups_mark)]"
+
+	// Confirm proxy-tag assoc keys for mob/obj survive `del(target_d)` and
+	// clear on `del(target_m)` / `del(target_o)`.
+	var/mob_assoc_before = L[target_m.contents]
+	var/obj_assoc_before = L[target_o.overlays]
+	del(target_m)
+	del(target_o)
+	rows += "mo=[mob_assoc_before]/[obj_assoc_before]/[length(filt_keep)]"
+
+	// Stage 4 mid-`/Del()` datum check (`0x70000000` must not be skipped).
+	var/datum/speedups_scan_holder/inner_d = new
+	var/datum/speedups_scan_outer/outer_d = new
+	outer_d.inner_ref = inner_d
+	outer_d.report = rows
+	del(outer_d)
+
+	// Stage 8 nested cascading `del()` through `pending_destructor_queue_a`:
+	// build both list orders so one pair guarantees `deep` is still sitting in
+	// `pending_destructor_queue_a` when `mid/Del()` calls `del(deep)`.
+	for(var/order in 1 to 2)
+		var/datum/speedups_scan_holder/kroot = new
+		var/datum/speedups_scan_holder/deep = new
+		var/datum/speedups_scan_cascade/mid = new
+		mid.next_target = deep
+		mid.report = rows
+		var/list/la = list()
+		var/list/lb = list()
+		if(order == 1)
+			la[kroot] = mid
+			lb[kroot] = deep
+		else
+			lb[kroot] = deep
+			la[kroot] = mid
+		// Drop local ref to `mid` so draining `pending_destructor_queue_a` is
+		// what drops `mid`'s refcount to 0 and triggers the nested `del(deep)`.
+		mid = null
+		del(kroot)
+		rows += "nest[order]=[isnull(kroot)][isnull(deep)]/[length(la)][length(lb)]"
+
+	// Drop padding cleanly.
+	pad_datums.Cut()
+	pad_lists.Cut()
+	return "scan_mem [length(rows)] [jointext(rows, ";")]"

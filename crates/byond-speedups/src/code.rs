@@ -127,9 +127,15 @@ impl Mode {
 /// An on/check/off switch from the environment or `byond-runtime.toml`. Unset
 /// means on.
 pub fn mode(var: &str) -> Result<Mode, String> {
+	mode_default(var, Mode::On)
+}
+
+/// An on/check/off switch from the environment or `byond-runtime.toml` with an
+/// explicit default when unset.
+pub fn mode_default(var: &str, default: Mode) -> Result<Mode, String> {
 	let cfg = crate::config::load()?;
 	let env_val = std::env::var(var).ok();
-	crate::config::resolve_mode(var, env_val.as_deref(), cfg)
+	crate::config::resolve_mode_with_default(var, env_val.as_deref(), cfg, default)
 }
 
 pub fn resolve_with(

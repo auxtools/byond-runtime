@@ -36,6 +36,8 @@ mod proc_name_lookup;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod procshare;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod scan_mem;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod sight_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod split_value_loads;
@@ -79,6 +81,7 @@ pub fn install_all() -> Result<(), String> {
 		appearance_hash::install(&ctx),
 		client_notify::install(&ctx),
 		client_update_divisor::install(&ctx),
+		scan_mem::install(&ctx),
 	]
 	.into_iter()
 	.chain(map_send::install(&ctx))
@@ -135,6 +138,7 @@ pub fn summary() -> String {
 		appearance_hash::summary(),
 		client_notify::summary(),
 		client_update_divisor::summary(),
+		scan_mem::summary(),
 	]
 	.join(" ");
 	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]

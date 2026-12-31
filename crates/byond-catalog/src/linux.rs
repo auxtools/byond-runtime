@@ -2526,6 +2526,33 @@ const CPU_PRE_SEND_SIG: &str = "D9 05 ?? ?? ?? ?? D8 24 95 ?? ?? ?? ?? D8 C1 D9 
                                 C9 D9 1C 95 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? 31 D2 3C 10 0F 43 C2 A2 \
                                 ?? ?? ?? ?? D9 1D ?? ?? ?? ?? E8";
 
+// Parallel hard-delete `scan_mem` recipes, targeting 516.1687 for now.
+const SCAN_MEM_1687_RANGE: VersionRange = VersionRange {
+	min: 1687,
+	max: 1687,
+};
+
+// `erase_ref`'s value callback (`0x3712C0` on 1687), up to its mismatch
+// return: AbsMem 0 is `erasure_current_value + 4`, AbsMem 1 is
+// `erasure_current_value`, and the `cmp [edx + disp32], cl` at byte +28 has
+// `value_tag_base_kind` at byte +30.
+const ERASE_SCAN_CB_SIG: &str = "83 EC 0C 8B 15 ?? ?? ?? ?? 8B 44 24 10 39 50 04 75 ?? 0F B6 10 \
+                                 0F B6 0D ?? ?? ?? ?? 38 8A ?? ?? ?? ?? 74 ?? 83 C4 0C C3";
+
+// The two pending-destructor queue loops inside `scan_mem` (`flags & 8`), right
+// after the `/alist` pass: AbsMem 0 is `pending_destructor_queue_a`, AbsMem 1
+// is `scan_ref_func_ptr`, AbsMem 2 is `pending_destructor_queue_b`.
+const SCAN_MEM_PENDING_QUEUES_SIG: &str = "8B 1D ?? ?? ?? ?? 85 DB 74 ?? ?? ?? ?? ?? ?? 83 EC 0C \
+                                           8D 43 08 50 FF 15 ?? ?? ?? ?? 8B 5B 10 83 C4 10 85 DB \
+                                           75 ?? 8B 1D ?? ?? ?? ?? 85 DB 74";
+
+// `scan_move_caches` (`0x2D9C40` on 1687), called at the tail of `scan_mem`:
+// AbsMem 0 is `move_cache_table_count`, AbsMem 1 is `move_cache_table_ptr`.
+const SCAN_MOVE_CACHES_SIG: &str = "8B 15 ?? ?? ?? ?? 85 D2 74 ?? 56 31 F6 53 83 EC 04 EB ?? ?? \
+                                    ?? ?? ?? ?? 83 C6 01 39 D6 73 ?? A1 ?? ?? ?? ?? 8B 04 B0 85 \
+                                    C0 74 ?? 8B 58 0C 85 DB 74 ?? ?? ?? ?? ?? ?? ?? 83 EC 0C 8D \
+                                    43 1C 50 FF 15";
+
 /// byond-speedups' targets. `rebalance_strings` lives in [`TRACY_CATALOG`];
 /// `inc_ref_count`, `dec_ref_count` and `get_variable` in [`AUXTOOLS_CATALOG`].
 pub const SPEEDUPS_CATALOG: &[Recipe] = &[
@@ -3824,6 +3851,91 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		hops: &[],
 		extract: Extract::Entry,
 	},
+	Recipe {
+		name: "scan_mem_part2_site",
+		versions: SCAN_MEM_1687_RANGE,
+		// Boundary inside `scan_mem` right after `global_values` (`0x37793D`
+		// on 1687): loads `flags` from `[esp+0x10]`, tests `flags & 8` at
+		// `[esp]`, branches out to `appearance_manager` when clear, and enters
+		// `mov eax, ds:atom_b_table_count` at `+0x13` (`0x377950`).
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"0F B6 44 24 10 80 3C 24 00 89 44 24 14 0F 84 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8D 70 FF 85 \
+			 C0 74",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "erasure_current_value",
+		versions: SCAN_MEM_1687_RANGE,
+		// Packed 8-byte `Value` (`tag` at `+0`, `data` at `+4`) currently
+		// being erased by `erase_ref`.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, ERASE_SCAN_CB_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
+	},
+	Recipe {
+		name: "value_tag_base_kind",
+		versions: SCAN_MEM_1687_RANGE,
+		// 256-byte canonical tag lookup table populated at startup: maps proxy
+		// list tags (`contents`, `overlays`, `vars`, ...) back to their
+		// owner's base tag so `scan_mem` nulls them on hard delete.
+		anchor: Anchor::Signature(SignatureTreatment::OffsetByInt(30), ERASE_SCAN_CB_SIG),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "erasure_current_refcount",
+		versions: SCAN_MEM_1687_RANGE,
+		// Remaining reference count decremented on each match during
+		// `erase_ref` / `scan_mem`. Anchored on the match arm of
+		// `erase_ref`'s value callback (`0x3712F0` on 1687), right past its
+		// mismatch `ret`.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"83 2D ?? ?? ?? ?? 01 C7 00 00 00 00 00 C7 40 04 00 00 00 00 0F 84 ?? ?? ?? ?? 83 C4 \
+			 0C C3",
+		),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "pending_destructor_queue_a",
+		versions: SCAN_MEM_1687_RANGE,
+		// Singly-linked list (next at `+0x10`) of detached assoc nodes whose
+		// values `erase_ref` drains through `assoc_tree_free` after `scan_mem`.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, SCAN_MEM_PENDING_QUEUES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "pending_destructor_queue_b",
+		versions: SCAN_MEM_1687_RANGE,
+		// Secondary deferred-destructor queue (next at `+0x10`) scanned after
+		// `pending_destructor_queue_a` inside `scan_mem`.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, SCAN_MEM_PENDING_QUEUES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(2)),
+	},
+	Recipe {
+		name: "move_cache_table_count",
+		versions: SCAN_MEM_1687_RANGE,
+		// Number of registered move/view cache slots walked by
+		// `scan_move_caches` at the tail of `scan_mem`.
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, SCAN_MOVE_CACHES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "move_cache_table_ptr",
+		versions: SCAN_MEM_1687_RANGE,
+		// Array of pointers to registered move/view caches walked by
+		// `scan_move_caches` at the tail of `scan_mem` (sits at `count + 4`).
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, SCAN_MOVE_CACHES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
+	},
 ];
 
 // These masks were derived on current Linux builds because auxtools' old Linux
@@ -4559,6 +4671,29 @@ const TURF_SLOT_OF_VALUE_SIG: &str = "E8 ?? ?? ?? ?? 83 C4 10 31 D2 39 05 ?? ?? 
                                       ?? ?? ?? ?? 8B 14 82 A1 ?? ?? ?? ?? 8B 14 90 89 D0 83 C4 0C \
                                       C3";
 
+// `/alist` erasure helper (`0x3774B0` on 1687): AbsMem 0 is
+// `erasure_current_value`, AbsMem 3 is `erasure_current_refcount`, and
+// `cmp [edx + disp32], bl` at byte +15 carries `value_tag_base_kind` at
+// byte +17.
+const ALIST_SCAN_ERASURE_SIG: &str = "39 50 04 75 ?? 0F B6 10 0F B6 1D ?? ?? ?? ?? 38 9A ?? ?? ?? \
+                                      ?? 74 ?? 83 EC 0C 50 E8 ?? ?? ?? ?? 83 C4 10 89 44 24 0C 85 \
+                                      C0 74 ?? 8B 15 ?? ?? ?? ?? 39 50 0C 75 ?? 0F B6 48 08 0F B6 \
+                                      1D ?? ?? ?? ?? 38 99 ?? ?? ?? ?? 75 ?? 83 2D ?? ?? ?? ?? 01 \
+                                      C7 40 08 00 00 00 00 C7 40 0C 00 00 00 00";
+
+// `erase_ref`'s post-try drain loops (`0x3E6EB0` on 1687): AbsMem 0/1/2 are
+// `pending_destructor_queue_a`, AbsMem 3 is `pending_destructor_queue_b`.
+const ERASE_REF_DRAIN_QUEUES_SIG: &str = "A1 ?? ?? ?? ?? 8D 5D E4 85 C0 74 ?? ?? ?? ?? ?? 83 EC \
+                                          0C 89 45 E4 8B 50 10 C7 40 10 00 00 00 00 53 89 15 ?? \
+                                          ?? ?? ?? E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 83 C4 10 85 C0 \
+                                          75 ?? A1 ?? ?? ?? ?? 8D 5D E4 85 C0 74";
+
+// Move-cache registration helper (`0x2D9B10` on 1687): AbsMem 0 is
+// `move_cache_table_ptr`, AbsMem 1 is `move_cache_table_count`.
+const MOVE_CACHE_REGISTER_SIG: &str = "55 BA 08 00 00 00 66 0F EF C0 B8 00 01 00 00 57 56 53 83 \
+                                       EC 0C 8B 2D ?? ?? ?? ?? 8B 7C 24 20 89 57 2C 8B 15 ?? ?? \
+                                       ?? ?? 89 47 28 C7 47 30 FF 00 00 00";
+
 /// Verification-only recipes. Chain after [`CATALOG`].
 pub const VERIFY_EXTRA: &[Recipe] = &[
 	Recipe {
@@ -5016,6 +5151,56 @@ pub const VERIFY_EXTRA: &[Recipe] = &[
 		anchor: Anchor::Signature(SignatureTreatment::NoOffset, CPU_POST_SEND_SIG),
 		hops: &[],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(7)),
+	},
+	// independent checks for the parallel `scan_mem` globals (516.1687)
+	Recipe {
+		name: "erasure_current_value_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, ALIST_SCAN_ERASURE_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "value_tag_base_kind_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::OffsetByInt(17), ALIST_SCAN_ERASURE_SIG),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "erasure_current_refcount_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, ALIST_SCAN_ERASURE_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(3)),
+	},
+	Recipe {
+		name: "pending_destructor_queue_a_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, ERASE_REF_DRAIN_QUEUES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "pending_destructor_queue_b_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, ERASE_REF_DRAIN_QUEUES_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(3)),
+	},
+	Recipe {
+		name: "move_cache_table_ptr_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, MOVE_CACHE_REGISTER_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(0)),
+	},
+	Recipe {
+		name: "move_cache_table_count_altsig",
+		versions: SCAN_MEM_1687_RANGE,
+		anchor: Anchor::Signature(SignatureTreatment::NoOffset, MOVE_CACHE_REGISTER_SIG),
+		hops: &[],
+		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
 	},
 ];
 

@@ -8966,7 +8966,92 @@ pub const EXPECT_LINUX: &[Expect] = &[
 			(1694, 0x35D493),
 		],
 	},
+	Expect {
+		name: "scan_mem_part2_site",
+		kind: ExpectKind::Rva,
+		expected: &[(1687, 0x37793D)],
+	},
+	Expect {
+		name: "erasure_current_value",
+		kind: ExpectKind::Rva,
+		expected: ERASURE_CURRENT_VALUE_RVAS,
+	},
+	Expect {
+		name: "value_tag_base_kind",
+		kind: ExpectKind::Rva,
+		expected: VALUE_TAG_BASE_KIND_RVAS,
+	},
+	Expect {
+		name: "erasure_current_refcount",
+		kind: ExpectKind::Rva,
+		expected: ERASURE_CURRENT_REFCOUNT_RVAS,
+	},
+	Expect {
+		name: "pending_destructor_queue_a",
+		kind: ExpectKind::Rva,
+		expected: PENDING_DESTRUCTOR_QUEUE_A_RVAS,
+	},
+	Expect {
+		name: "pending_destructor_queue_b",
+		kind: ExpectKind::Rva,
+		expected: PENDING_DESTRUCTOR_QUEUE_B_RVAS,
+	},
+	Expect {
+		name: "move_cache_table_count",
+		kind: ExpectKind::Rva,
+		expected: MOVE_CACHE_TABLE_COUNT_RVAS,
+	},
+	Expect {
+		name: "move_cache_table_ptr",
+		kind: ExpectKind::Rva,
+		expected: MOVE_CACHE_TABLE_PTR_RVAS,
+	},
+	Expect {
+		name: "erasure_current_value_altsig",
+		kind: ExpectKind::Rva,
+		expected: ERASURE_CURRENT_VALUE_RVAS,
+	},
+	Expect {
+		name: "value_tag_base_kind_altsig",
+		kind: ExpectKind::Rva,
+		expected: VALUE_TAG_BASE_KIND_RVAS,
+	},
+	Expect {
+		name: "erasure_current_refcount_altsig",
+		kind: ExpectKind::Rva,
+		expected: ERASURE_CURRENT_REFCOUNT_RVAS,
+	},
+	Expect {
+		name: "pending_destructor_queue_a_altsig",
+		kind: ExpectKind::Rva,
+		expected: PENDING_DESTRUCTOR_QUEUE_A_RVAS,
+	},
+	Expect {
+		name: "pending_destructor_queue_b_altsig",
+		kind: ExpectKind::Rva,
+		expected: PENDING_DESTRUCTOR_QUEUE_B_RVAS,
+	},
+	Expect {
+		name: "move_cache_table_ptr_altsig",
+		kind: ExpectKind::Rva,
+		expected: MOVE_CACHE_TABLE_PTR_RVAS,
+	},
+	Expect {
+		name: "move_cache_table_count_altsig",
+		kind: ExpectKind::Rva,
+		expected: MOVE_CACHE_TABLE_COUNT_RVAS,
+	},
 ];
+
+// Parallel `scan_mem` globals (516.1687 Linux, verified in IDA on 1687-linux
+// `libbyond.so.i64`). Shared between primaries and `VERIFY_EXTRA` altsigs.
+const ERASURE_CURRENT_VALUE_RVAS: &[(u32, usize)] = &[(1687, 0x7FB910)];
+const VALUE_TAG_BASE_KIND_RVAS: &[(u32, usize)] = &[(1687, 0x7F82C0)];
+const ERASURE_CURRENT_REFCOUNT_RVAS: &[(u32, usize)] = &[(1687, 0x7FB90C)];
+const PENDING_DESTRUCTOR_QUEUE_A_RVAS: &[(u32, usize)] = &[(1687, 0x7FB91C)];
+const PENDING_DESTRUCTOR_QUEUE_B_RVAS: &[(u32, usize)] = &[(1687, 0x7FB918)];
+const MOVE_CACHE_TABLE_COUNT_RVAS: &[(u32, usize)] = &[(1687, 0x7F828C)];
+const MOVE_CACHE_TABLE_PTR_RVAS: &[(u32, usize)] = &[(1687, 0x7F8290)];
 
 // RECORDER_CATALOG. Each primary shares its table with its altsig, so the two
 // cannot drift apart. Harvested from the recipes on 2026-09-28, with every
