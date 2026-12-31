@@ -41,6 +41,8 @@ mod scan_mem;
 mod sight_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod split_value_loads;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod string_hash;
 mod string_rebuild;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod text_ci;
@@ -58,6 +60,9 @@ pub fn install_all() -> Result<(), String> {
 	crate::config::load()?;
 	let ctx = InstallCtx::new();
 	let errors: Vec<String> = [
+		// before string_rebuild, which skips itself when string_hash replaces
+		// BYOND's BST in `on` mode
+		string_hash::install(&ctx),
 		string_rebuild::install(&ctx),
 		split_value_loads::install_refcount(&ctx),
 		split_value_loads::install_var_read(&ctx),
@@ -116,6 +121,7 @@ pub fn on_reboot() {
 pub fn summary() -> String {
 	#[cfg(all(target_os = "linux", target_arch = "x86"))]
 	return [
+		string_hash::summary(),
 		string_rebuild::summary(),
 		split_value_loads::summary(),
 		integer_truth_test::summary(),

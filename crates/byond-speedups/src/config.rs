@@ -31,6 +31,7 @@ pub(crate) struct SpeedupsConfig {
 	turf_var_tail_insert: Option<SwitchValue>,
 	icon_frame_share: Option<SwitchValue>,
 	client_update_divisor: Option<SwitchValue>,
+	string_hash: Option<ModeValue>,
 	string_rebuild: Option<ModeValue>,
 	map_seen_sweep: Option<ModeValue>,
 	map_unchanged_check: Option<ModeValue>,
@@ -137,6 +138,7 @@ impl SpeedupsConfig {
 
 	pub(crate) fn mode(&self, env_var: &str) -> Option<Mode> {
 		let value = match env_var {
+			"BYOND_SPEEDUPS_STRING_HASH" => self.string_hash,
 			"BYOND_SPEEDUPS_STRING_REBUILD" => self.string_rebuild,
 			"BYOND_SPEEDUPS_MAP_SEEN_SWEEP" => self.map_seen_sweep,
 			"BYOND_SPEEDUPS_MAP_UNCHANGED_CHECK" => self.map_unchanged_check,
@@ -263,6 +265,7 @@ mod tests {
 			map-track-index = "check"
 			turf-slot-hash = false
 			sight-cache = true
+			string-hash = "check"
 			scan-mem = "check"
 			"#,
 		)
@@ -287,6 +290,10 @@ mod tests {
 		assert_eq!(
 			resolve_mode("BYOND_SPEEDUPS_SIGHT_CACHE", None, &cfg).unwrap(),
 			Mode::On
+		);
+		assert_eq!(
+			resolve_mode("BYOND_SPEEDUPS_STRING_HASH", None, &cfg).unwrap(),
+			Mode::Check
 		);
 		assert_eq!(
 			resolve_mode_with_default("BYOND_SPEEDUPS_SCAN_MEM", None, &cfg, Mode::Off).unwrap(),

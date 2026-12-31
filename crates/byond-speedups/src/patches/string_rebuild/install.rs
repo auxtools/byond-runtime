@@ -169,7 +169,7 @@ fn check_call_site(rebalance: usize, site: usize, sort: usize) -> Result<(), Str
 pub fn install(ctx: &InstallCtx) -> Result<(), String> {
 	// check: always runs BYOND's sort, then compares its answer with the walk
 	let mode = mode("BYOND_SPEEDUPS_STRING_REBUILD")?;
-	if mode == Mode::Off {
+	if mode == Mode::Off || super::super::string_hash::replaces_tree() {
 		return Ok(());
 	}
 	let rebalance = ctx.resolve(TRACY_CATALOG, "rebalance_strings")?;

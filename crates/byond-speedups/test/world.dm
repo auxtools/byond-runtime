@@ -508,6 +508,7 @@
 /world/New()
 	. = ..()
 	var/mode = world.GetConfig("env", "BYOND_SPEEDUPS_STRING_REBUILD") || "on"
+	var/string_hash_mode = world.GetConfig("env", "BYOND_SPEEDUPS_STRING_HASH") || mode
 	var/count = text2num(world.GetConfig("env", "SPEEDUPS_TEST_STRINGS")) || DEFAULT_STRING_COUNT
 
 	var/init = call_ext(speedups_dll(), "byond_speedups_init")()
@@ -531,6 +532,35 @@
 	for(var/i in 1 to count)
 		if(ref("[prefix][num2text(1000000 + i, 8)]") != ref(held[i]))
 			misses++
+	// String churn, frees, re-interning, empty strings, and long strings for `string_hash`.
+	var/list/churn_refs = list()
+	var/list/churn_held = list()
+	for(var/i in 1 to 2000)
+		var/s = "zzchurn_[i]_[i * 7]"
+		churn_held += s
+		churn_refs += ref(s)
+	// Confirm duplicate lookups hit while alive.
+	for(var/i in 1 to 2000)
+		if(ref("zzchurn_[i]_[i * 7]") != churn_refs[i])
+			misses++
+	// Drop every ref so `string_release` frees all 2,000 entries, then re-intern them.
+	churn_held.Cut()
+	var/list/reintern_held = list()
+	for(var/i in 1 to 2000)
+		var/s = "zzchurn_[i]_[i * 7]"
+		reintern_held += s
+		if(ref("zzchurn_[i]_[i * 7]") != ref(s))
+			misses++
+	// Empty string and long (> 1 KB) string round-trip + release.
+	var/empty_ok = (ref("") == ref("[""]"))
+	var/long_chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var/long_str = "[long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk]"
+	var/long_ref_a = ref(long_str)
+	var/long_ref_b = ref("[long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk][long_chunk]")
+	if(!empty_ok || long_ref_a != long_ref_b)
+		misses++
+	long_str = null
+	reintern_held.Cut()
 	var/views = speedups_views()
 	var/turf_vars = speedups_turf_vars()
 	var/proc_names = speedups_proc_names()
@@ -742,20 +772,42 @@
 		failures += speedups_expect(speedups_stat(stats, "text_ci_lower_hits") == 0, "text_ci counted lower hits when off")
 	failures += speedups_turf_slots()
 	var/rebuilds = speedups_stat(stats, "rebuilds")
-	switch(mode)
+	switch(string_hash_mode)
 		if("off")
-			failures += speedups_expect(rebuilds == 0, "rebuilds were counted with the patch off")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_installed") == 0, "string_hash installed when off")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_hits") == 0, "string_hash counted hits when off")
 		if("on")
-			failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
-			failures += speedups_expect(speedups_stat(stats, "fast") == rebuilds, "a rebuild did not take the walk's order")
-			failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_installed") == 1, "string_hash did not install")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_hits") > 0, "string_hash had 0 hits")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_misses") > 0, "string_hash had 0 misses")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_frees") > 0, "string_hash saw 0 frees")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_mismatched") == 0, "string_hash disagreed with stock")
+			// With string_hash replacing the BST, string_rebuild skips itself and no rebalance runs.
+			failures += speedups_expect(rebuilds == 0, "rebuilds ran while string_hash was on")
 		if("check")
-			failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
-			failures += speedups_expect(speedups_stat(stats, "check_matched") == rebuilds, "a rebuild's walk did not match BYOND's sort")
-			failures += speedups_expect(speedups_stat(stats, "check_mismatched") == 0, "the walk differed from BYOND's sort")
-			failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_installed") == 1, "string_hash did not install in check mode")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_checked") > 0, "string_hash checked 0 lookups in check mode")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_hits") > 0, "string_hash had 0 hits in check mode")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_misses") > 0, "string_hash had 0 misses in check mode")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_frees") > 0, "string_hash saw 0 frees in check mode")
+			failures += speedups_expect(speedups_stat(stats, "string_hash_mismatched") == 0, "string_hash disagreed with stock in check mode")
 		else
-			failures += speedups_expect(FALSE, "unknown mode [mode]")
+			failures += speedups_expect(FALSE, "unknown string_hash mode [string_hash_mode]")
+	if(string_hash_mode != "on")
+		switch(mode)
+			if("off")
+				failures += speedups_expect(rebuilds == 0, "rebuilds were counted with the patch off")
+			if("on")
+				failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
+				failures += speedups_expect(speedups_stat(stats, "fast") == rebuilds, "a rebuild did not take the walk's order")
+				failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+			if("check")
+				failures += speedups_expect(rebuilds > 0, "no rebuild ran, so nothing was tested")
+				failures += speedups_expect(speedups_stat(stats, "check_matched") == rebuilds, "a rebuild's walk did not match BYOND's sort")
+				failures += speedups_expect(speedups_stat(stats, "check_mismatched") == 0, "the walk differed from BYOND's sort")
+				failures += speedups_expect(speedups_fallbacks(stats) == 0, "a rebuild fell back to the sort")
+			else
+				failures += speedups_expect(FALSE, "unknown mode [mode]")
 
 	if(failures)
 		world.log << "SPEEDUPS_TEST_RESULT: FAIL [failures]"
@@ -787,11 +839,25 @@
 	reboot_list[reboot_target] = "after_reboot"
 	post_t.speedups_mark = reboot_target
 	del(reboot_target)
+	// Exercise string_hash across a world reboot too
+	var/list/post_strings = list()
+	var/post_string_misses = 0
+	for(var/i in 1 to 1000)
+		var/s = "post_reboot_str_[i]"
+		post_strings += s
+		if(ref("post_reboot_str_[i]") != ref(s))
+			post_string_misses++
+	post_strings.Cut()
 	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
 	world.log << "SPEEDUPS_TEST_REBOOT_STATS: [stats]"
 	var/failures = speedups_expect(proc_names == before, "proc lookups answered differently after the reboot")
+	failures += speedups_expect(post_string_misses == 0, "string interning missed [post_string_misses] times after reboot")
 	failures += speedups_expect(length(post_reboot_v) > 0, "view() empty after reboot")
 	failures += speedups_expect(isnull(reboot_list[1]) && isnull(post_t.speedups_mark), "scan_mem failed to clear refs after reboot")
+	var/string_hash_mode = world.GetConfig("env", "BYOND_SPEEDUPS_STRING_HASH") || mode
+	if(string_hash_mode != "off")
+		failures += speedups_expect(speedups_stat(stats, "string_hash_rebuilds") > 0, "string_hash did not rebuild on world reboot")
+		failures += speedups_expect(speedups_stat(stats, "string_hash_mismatched") == 0, "string_hash mismatched after reboot")
 	if(mode != "off")
 		failures += speedups_expect(speedups_stat(stats, "sight_cache_mismatches") == 0, "sight_cache mismatched after reboot")
 		failures += speedups_expect(speedups_stat(stats, "turf_slot_hash_resets") > 0, "turf_slot_hash did not reset on world teardown")

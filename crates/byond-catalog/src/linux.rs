@@ -3936,6 +3936,35 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		hops: &[],
 		extract: Extract::AbsMem(OperandSelect::NthAbsMem(1)),
 	},
+	Recipe {
+		name: "string_find_id",
+		versions: SPEEDUPS_RANGE,
+		// `u32 cdecl (const char *)`. Read-only lookup in BYOND's string BST
+		// (returns `0xFFFF` on null, empty, or absent text). Called by
+		// `ext_lib_resolve_function` and `Byond_GetStrId` / `Byond_*`.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"57 56 53 83 EC 20 8B 44 24 30 85 C0 74 69 80 38 00 74 64 89 04 24 89 E6 8B 15 ?? ?? \
+			 ?? ?? A1 ?? ?? ?? ?? 85 D2 74 50 8B 18 31 FF EB 13",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "rebuild_string_bst",
+		versions: SPEEDUPS_RANGE,
+		// `void cdecl ()`. Sets `string_rebuild_in_progress = 1`, walks
+		// `byond_strings[0..len]` to set `this_id`, insert into the BST, and
+		// compute cached `strlen` + CRC-32 checksum, then tail-jumps to
+		// `rebalance_strings`. Sole caller: the `.dmb` world loader.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"8B 15 ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 01 85 D2 0F 84 2A 01 00 00 55 57 56 31 F6 53 83 \
+			 EC 2C",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
 ];
 
 // These masks were derived on current Linux builds because auxtools' old Linux

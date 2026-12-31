@@ -92,6 +92,7 @@ dependencies = [
  "fearless_simd",
  "fearless_simd_macros",
  "gnu2-tls",
+ "hashbrown",
  "iced-x86",
  "libc",
  "parking_lot",

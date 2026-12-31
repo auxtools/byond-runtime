@@ -21,6 +21,7 @@ retour = { version = "=0.4.0-alpha.4", default-features = false }
 libc = "0.2"
 region = "3"
 parking_lot = "0.12"
+hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }

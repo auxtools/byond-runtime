@@ -3,7 +3,10 @@
 DreamDaemon speed patches that have nothing to do with compiling procs, all on
 516.1687 and 516.1694 Linux:
 
-- a cheaper string tree rebuild;
+- a hash-table replacement for BYOND's unbalanced string BST (`string_hash`,
+  `BYOND_SPEEDUPS_STRING_HASH`);
+- a cheaper string tree rebuild (`string_rebuild`, used automatically when `string_hash`
+  is `off` or `check`);
 - the ref count and var read functions reading a value argument as two halves
   ([dmfast](https://github.com/blue-tarpaulin/dmfast) calls these `argload` and `getvar`);
 - an integer test for whether a number is true (dmfast's `truth`);
@@ -53,6 +56,75 @@ Each one installs on its own and has its own switch.
 
 It also carries one probe that patches nothing: `byond_speedups_turf_slots` reads how long the
 chains of BYOND's turf slot hash are, on Linux 516.1659 to 516.1694.
+
+## String hash table
+
+BYOND interns every string in an unbalanced binary search tree rooted at
+`byond_strings[0]`. Every `get_string_id`, `string_find_id`, and
+`string_release` walks `strcmp` links through that tree, and once a search
+misses 1,001 times BYOND freezes the game thread to run `rebalance_strings`.
+
+`string_hash` (`BYOND_SPEEDUPS_STRING_HASH`, TOML `string-hash`, `on` /
+`check` / `off`, default `on`, 516.1687 and 516.1694 Linux) replaces those tree
+walks with an open-addressed `hashbrown::HashTable` keyed by a 64-bit dual-lane
+hash plus a parallel `id_to_hash` table (`Vec<Option<NonZeroU64>>`) for O(1)
+removal by string ID without re-hashing long strings. All mutable state runs
+under a `parking_lot::Mutex` because `send_maps_client` worker threads can reach
+`string_release` via `msg_append_client_value -> string_id_assign`.
+
+Five patch sites keep sibling tools' recipes and entry detours intact:
+
+- `get_string_id + 0x42` (lookup) and `+ 0x2F7` (store + insert): leaves
+  `+0x00..+0x38` untouched for `auxtools` and `dmeow`. Hits resume at `+0xAB` so
+  BYOND's own `borrow == 0` free path and encoding checks still run.
+- `string_find_id + 0x00` (detour): answers read-only lookups in O(1), keeping
+  stock's `0xFFFF` result for `NULL` and `""` (unlike `get_string_id("")`, which
+  returns `0`).
+- `string_release + 0x36` (11 bytes, jumping to cleanup at `+0xEC` with
+  `ebx = entry`): leaves `+0x00..+0x36` untouched for `replay-recorder`'s entry
+  detour and `RECORDER_CATALOG`'s 48-byte mask.
+- `rebuild_string_bst + 0x00` (detour) and `+ 0x41` (`EB 5F` in `on` mode):
+  keeps stock's per-entry metadata (`this_id`, `left = 0`, `right = 0`,
+  `ref_count = 0`, `strlen`, `crc32`), skips the per-string BST insertions, and
+  re-seeds the hash table in one linear pass on `.dmb` load and `world.Reboot()`
+  (the table also tracks `byond_strings[0]` to resync after `world_free_tables`).
+- `rebalance_strings + 0xA1` (`74 -> EB` in `on` mode): skips
+  `sort_string_indices` and balanced-tree construction while leaving `+0x00`
+  untouched for `byond-tracy`'s entry detour and clean uninstall.
+
+When `string_hash` installs in `on` mode, BYOND's string BST is no longer
+maintained, so `string_rebuild` skips itself automatically
+(`BYOND_SPEEDUPS_STRING_REBUILD` is still validated). Setting
+`BYOND_SPEEDUPS_STRING_HASH=off` or `check` lets `string_rebuild` install and
+run normally.
+
+In `check` mode BYOND's stock BST stays live and every game-thread
+`get_string_id` hit/miss, `string_find_id` lookup, and `string_release` is
+compared against the hash table, writing the first mismatch to stderr.
+
+Verified on 516.1687 and 516.1694 Linux:
+
+- `run_tests.sh` on 516.1687 (200,000 ascending strings, churn/free/re-intern,
+  empty and >1 KB strings, and `world.Reboot()`): identical digests across
+  `off`, `on`, and `check`; wall time dropped from `4,158 ms` (`off`) to
+  `1,824 ms` (`on`, `rebuilds=0`); `check` verified `1,376,737` lookups and
+  `911,786` frees with `0` mismatches (`string_hash_rebuilds=1`); fallback with
+  `BYOND_SPEEDUPS_STRING_HASH=off BYOND_SPEEDUPS_STRING_REBUILD=on` passed
+  (`rebuilds=205`).
+- Live 516.1694 `DreamDaemon` test (25,000 ascending strings, churn, reboot):
+  identical digests across `off`, `on`, and `check`; `check` verified `320,087`
+  lookups and `187,005` frees with `0` mismatches.
+- Coexistence tested live in both load orders (`on` and `check`) on 516.1687 and
+  516.1694 with `replay-recorder`, `byond-tracy` (including mid-run
+  `byond_tracy_stop()`), `byond-memprofile`, `datum-refscanner`,
+  `byond-world-cpu`, and C `Byond_GetStrId` (`0` mismatches); full
+  `blackbox-sisyphe` `probe.dm` + `replay-format` `probe_world` verifier passed
+  on both 516.1687 and 516.1694 (69/69 tests) with `string_hash=on`; standalone
+  `libdmeow.so` + `libbyond_speedups.so` JIT coexistence passed on 516.1694 in
+  both load orders and `on`/`check` modes (`28,057` / `28,047` checked lookups,
+  `0` mismatches).
+- Patched-image `verify-recipes` on 516.1687 and 516.1694 confirmed zero
+  unexpected failures across sibling catalogs in both `on` and `check` modes.
 
 ## The string tree rebuild
 
@@ -653,7 +725,8 @@ tracy's zone times the cheaper rebuild.
 | `check` | always runs BYOND's sort, then compares it with the walk and counts matches and mismatches. The first mismatch goes to stderr |
 | `off` | installs nothing |
 
-Anything else is an error, so a typo does not run as `on`. The eight map
+Anything else is an error, so a typo does not run as `on`.
+`BYOND_SPEEDUPS_STRING_HASH`, the eight map
 switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`,
 `BYOND_SPEEDUPS_PROCSHARE`, `BYOND_SPEEDUPS_PATHFIND`, `BYOND_SPEEDUPS_SIGHT_CACHE`,
 `BYOND_SPEEDUPS_OVERLAY_BATCH`, `BYOND_SPEEDUPS_ICON_BLEND`,
@@ -678,8 +751,11 @@ map-track-index = "check"
 hub-socket-guard = false
 ```
 
-`byond_speedups_stats` returns one line of `key=value` pairs: `rebuilds`,
-`fast` (rebuilds that took the walk's order), `check_matched`,
+`byond_speedups_stats` returns one line of `key=value` pairs: `string_hash_mode`,
+`string_hash_installed`, `string_hash_hits`, `string_hash_misses`,
+`string_hash_find_hits`, `string_hash_find_misses`, `string_hash_frees`,
+`string_hash_rebuilds`, `string_hash_checked`, and `string_hash_mismatched`.
+Then `rebuilds`, `fast` (rebuilds that took the walk's order), `check_matched`,
 `check_mismatched`, `walk_us`, `total_us`, and one counter per reason a rebuild
 fell back to the real sort: `bad_sentinel`, `bad_id`, `dead_node`, `cap_hit`,
 `null_text`, `not_increasing`, `count_mismatch`, `no_walk`. Then
@@ -1147,12 +1223,16 @@ slot with each kind of wrong hint and checks every lookup in a fake map against 
 
 `bash run_tests.sh` (from WSL, in this folder) builds the `.so`, compiles
 `test/`, and runs a real DreamDaemon in `off`, `on` and `check` mode. The world
-makes 200,000 strings in increasing order, which forces a rebuild about every
-thousand, and fails unless the stats say what the mode should:
+makes 200,000 strings in increasing order plus churn/free/re-intern, empty, and
+>1 KB string checks across a `world.Reboot()`, and fails unless the stats say
+what the mode should:
 
-- `on`: every rebuild took the walk's order and none fell back.
-- `check`: every rebuild's walk matched BYOND's sort, with no mismatch and no
-  fallback.
+- `on`: `string_hash` handles every lookup and free (`rebuilds=0`, since
+  `string_hash` skips `string_rebuild` and eliminates BST rebalances).
+- `check`: both `string_hash` and `string_rebuild` run alongside stock's BST,
+  with zero mismatches and zero rebuild fallbacks.
+- `BYOND_SPEEDUPS_STRING_HASH=off BYOND_SPEEDUPS_STRING_REBUILD=on`: exercises
+  the `string_rebuild` fallback path on its own.
 
 In every mode it also runs the turf slot probe, gives turfs 3,000 looks none had before, and
 probes again: the slot count has to grow by exactly 3,000, which over 1024 buckets means the
@@ -1264,11 +1344,12 @@ With dmeow, `./run_tests.sh --features perf-report,speedups` runs dmeow's suite
 with every patch in and auxtools' three pointers moved to the stubs.
 
 With dmeow, from dmeow's folder under WSL:
-`DMEOW_TRACY_STAGE=1 BYOND_SPEEDUPS_STRING_REBUILD=check ./run_tests.sh --features perf-report,tracy,speedups`.
-Its tracy stage then also checks that the patch compared a rebuild with BYOND's
+`DMEOW_TRACY_STAGE=1 BYOND_SPEEDUPS_STRING_HASH=off BYOND_SPEEDUPS_STRING_REBUILD=check ./run_tests.sh --features perf-report,tracy,speedups`
+(or `BYOND_SPEEDUPS_STRING_HASH=check` to verify both at once).
+Its tracy stage then also checks that the rebuild patch compared a rebuild with BYOND's
 sort and found no mismatch, with byond-tracy's `rebalance_strings` zone around
 the cheaper rebuild. The same command without `DMEOW_TRACY_STAGE` runs dmeow's
-normal suite with the patch loaded.
+normal suite with `string_hash` and the rest of the patches loaded.
 
 The stats are the proof, not a DM-side lookup. A patched rebuild that was wrong
 is followed at once by another rebuild (the lookup that tripped the first one

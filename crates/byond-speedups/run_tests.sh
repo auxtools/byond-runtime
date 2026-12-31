@@ -81,6 +81,7 @@ FAILED=0
 FIRST_DIGEST=""
 for mode in $MODES; do
 	echo "=== Running mode: $mode ==="
+	export BYOND_SPEEDUPS_STRING_HASH="$mode"
 	export BYOND_SPEEDUPS_STRING_REBUILD="$mode"
 	if [ "$mode" = "off" ]; then
 		other_patches="off"

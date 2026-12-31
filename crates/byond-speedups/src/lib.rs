@@ -1,7 +1,10 @@
 //! DreamDaemon speed patches that have nothing to do with compiling procs, all
 //! for 516.1687 and 516.1694 on 32-bit Linux:
 //!
-//! - a cheaper string tree rebuild (`patches::string_rebuild`);
+//! - a hash-table replacement for BYOND's unbalanced string BST
+//!   (`patches::string_hash`);
+//! - a cheaper string tree rebuild when `string_hash` is off or in check mode
+//!   (`patches::string_rebuild`);
 //! - value arguments read as two halves in the ref count and var read functions
 //!   (`patches::split_value_loads`);
 //! - an integer test for the truth of a number (`patches::integer_truth_test`);

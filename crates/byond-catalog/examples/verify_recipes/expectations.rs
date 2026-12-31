@@ -9007,6 +9007,28 @@ pub const EXPECT_LINUX: &[Expect] = &[
 		expected: MOVE_CACHE_TABLE_PTR_RVAS,
 	},
 	Expect {
+		name: "string_find_id",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x2E2B20),
+			(1688, 0x2E2B10),
+			(1689, 0x2E32F0),
+			(1690, 0x2E4E70),
+			(1694, 0x2E3BF0),
+		],
+	},
+	Expect {
+		name: "rebuild_string_bst",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x2E3930),
+			(1688, 0x2E3920),
+			(1689, 0x2E4100),
+			(1690, 0x2E5C80),
+			(1694, 0x2E4A00),
+		],
+	},
+	Expect {
 		name: "erasure_current_value_altsig",
 		kind: ExpectKind::Rva,
 		expected: ERASURE_CURRENT_VALUE_RVAS,
