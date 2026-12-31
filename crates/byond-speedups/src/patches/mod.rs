@@ -8,6 +8,8 @@ mod appearance_hash;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod client_notify;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
+pub(crate) mod client_update_divisor;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod hub_socket_guard;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_blend;
@@ -76,6 +78,7 @@ pub fn install_all() -> Result<(), String> {
 		turf_slot_hash::install(&ctx),
 		appearance_hash::install(&ctx),
 		client_notify::install(&ctx),
+		client_update_divisor::install(&ctx),
 	]
 	.into_iter()
 	.chain(map_send::install(&ctx))
@@ -104,6 +107,7 @@ pub fn on_reboot() {
 	map_send::on_reboot();
 	icon_rsc::on_reboot();
 	client_notify::on_reboot();
+	client_update_divisor::on_reboot();
 }
 
 pub fn summary() -> String {
@@ -130,6 +134,7 @@ pub fn summary() -> String {
 		turf_slot_hash::summary(),
 		appearance_hash::summary(),
 		client_notify::summary(),
+		client_update_divisor::summary(),
 	]
 	.join(" ");
 	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]

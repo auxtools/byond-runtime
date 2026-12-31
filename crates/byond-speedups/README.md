@@ -40,6 +40,10 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   `BYOND_SPEEDUPS_APPEARANCE_HASH`);
 - reverse owner indices for `clients_flag_screen_atom_changed` and `image_notify_clients`
   (`client_notify`, `BYOND_SPEEDUPS_CLIENT_NOTIFY`);
+- a per-client map update divisor setter (`client_update_divisor`,
+  `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR`) exposing
+  `byond_speedups_set_client_update_divisor` and
+  `byond_speedups_get_client_update_divisor`;
 - not a speedup: a guard against innocent players being dropped with "Sequence number N
   expected but 42 received" (a rewrite of dmfast's `hubsock` that covers more sites).
 
@@ -652,7 +656,7 @@ switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`,
 `BYOND_SPEEDUPS_PROCSHARE`, `BYOND_SPEEDUPS_PATHFIND`, `BYOND_SPEEDUPS_SIGHT_CACHE`,
 `BYOND_SPEEDUPS_OVERLAY_BATCH`, `BYOND_SPEEDUPS_ICON_BLEND`,
 `BYOND_SPEEDUPS_ICON_COLOR`, `BYOND_SPEEDUPS_ICON_EXTRACT`, `BYOND_SPEEDUPS_ICON_RSC`,
-`BYOND_SPEEDUPS_TEXT_CI`, and `BYOND_SPEEDUPS_TURF_SLOT_HASH` take the same three values. The other six take `on`
+`BYOND_SPEEDUPS_TEXT_CI`, and `BYOND_SPEEDUPS_TURF_SLOT_HASH` take the same three values. The other seven (including `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR`) take `on`
 (also unset) or `off`, with the same rule.
 
 Every switch can also be set in `byond-runtime.toml` in DreamDaemon's working
@@ -733,7 +737,9 @@ and `text_ci_mode`,
 `text_ci_mismatches`. Then `turf_slot_hash_mode`, `turf_slot_hash_installed`,
 `turf_slot_hash_hits`, `turf_slot_hash_misses`, `turf_slot_hash_free_reused`,
 `turf_slot_hash_frees`, `turf_slot_hash_resets`, `turf_slot_hash_checked`, and
-`turf_slot_hash_mismatched`.
+`turf_slot_hash_mismatched`. Then `appearance_hash_*`, `client_notify_*`, and
+`client_update_divisor`, `client_update_divisor_sets`,
+`client_update_divisor_client_msgs`, and `client_update_divisor_client_overrides`.
 
 ## Batched overlay and underlay updates
 
@@ -1036,6 +1042,43 @@ including lazy materialization and `.rsc` I/O):
 byond-re has a bpftrace script that times each rebuild, and it probes the same
 call (`0x2D52AD`). It has not been tried with this patch installed; do not run
 them together.
+
+## Per-client update divisor
+
+Each client carries a one-byte update divisor at `client + 0x90`: `send_maps`
+services that slot only on ticks where `(slot + send_maps_tick_counter) %
+divisor == 0` (while still flushing pending output on skipped ticks). Stock
+BYOND initializes it to `1` in `client_slot_init` and otherwise only updates it
+from inbound client message `0x17`, so DM cannot throttle individual clients
+such as ghosts, observers, or AFK players.
+
+Behind `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR` (`on` / `off`, default `on`,
+516.1687 and 516.1694 Linux):
+
+```dm
+// Set a server-side floor in 1..=255. Returns "" on success or an error string.
+var/err = call_ext("./libbyond_speedups.so", "byond_speedups_set_client_update_divisor")("\ref[client]", "2")
+
+// Read the live divisor byte ("1".."255"), or "error: ..." on failure.
+var/cur = text2num(call_ext("./libbyond_speedups.so", "byond_speedups_get_client_update_divisor")("\ref[client]"))
+```
+
+Two hooks keep the server floor consistent with BYOND's own writers:
+
+- Case `0x17` of `client_message_dispatch` is patched at its `mov [ebx+90h], al`
+  store to record the client's requested value and write `max(server, client)`
+  instead. An inbound `0x17` never drops below the server floor, and lowering
+  the server floor back to `1` restores whatever the client asked for so we
+  never send updates faster than the client requested.
+- `client_slot_init` is detoured to reset the slot's tracked `(server, client)`
+  pair back to `(1, 1)` on connect, disconnect, and world reboot so a new
+  session reusing the slot never inherits the previous one's divisor.
+
+Setting a divisor above `1` also slows the periodic full-refresh cadence in
+`send_maps` by the same factor, and on very small servers staggering clients
+across ticks can reduce how many clients are due together for the map worker
+pool. With `BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR=on` and no calls to the
+setter, every slot has `server = 1` and behavior is unchanged.
 
 ## Testing
 

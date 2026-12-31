@@ -3795,6 +3795,35 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		hops: &[],
 		extract: Extract::Entry,
 	},
+	Recipe {
+		name: "client_slot_init",
+		versions: SPEEDUPS_RANGE,
+		// `regparm(2) (Client *client@<eax>, u16 slot_id@<dx>) -> i32`.
+		// Initializes or resets a client slot on connect, disconnect, and
+		// world reboot, resetting the per-client map update divisor at `+0x90`
+		// to 1.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"55 D9 EE BD FF FF 00 00 31 C9 57 BF FF FF 00 00 56 89 D6 53 89 C3 0F B7 F6 83 EC 18 \
+			 66 89 10",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "client_update_divisor_msg_write",
+		versions: SPEEDUPS_RANGE,
+		// Case `0x17` inside `client_message_dispatch`: clamps the inbound u16
+		// divisor into `1..=255`, then writes `mov [ebx+90h], al` at `+0x19`
+		// followed by `jmp epilogue` at `+0x1F`.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"BA 01 00 00 00 66 85 C0 0F 44 C2 BA FF 00 00 00 66 39 D0 0F 47 C2 83 C4 10 88 83 90 \
+			 00 00 00 E9",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
 ];
 
 // These masks were derived on current Linux builds because auxtools' old Linux

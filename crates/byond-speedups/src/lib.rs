@@ -40,6 +40,9 @@
 //!   (`patches::appearance_hash`);
 //! - reverse owner indices for `clients_flag_screen_atom_changed` and
 //!   `image_notify_clients` (`patches::client_notify`);
+//! - a per-client map update divisor setter (`patches::client_update_divisor`,
+//!   via `byond_speedups_set_client_update_divisor` /
+//!   `byond_speedups_get_client_update_divisor`);
 //! - not a speedup: a guard that stops a stale player connection from taking
 //!   over the hub connection's socket, which drops other players with a
 //!   sequence number error (`patches::hub_socket_guard`).
@@ -122,6 +125,23 @@ fn byond_return(text: String) -> *const c_char {
 	slot.insert(CString::new(text).unwrap_or_default()).as_ptr()
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+fn byond_arg(argc: c_int, argv: *const *const c_char, index: usize) -> Option<String> {
+	if argc < 0 || index >= argc as usize || argv.is_null() {
+		return None;
+	}
+	// SAFETY: BYOND passes `argc` NUL-terminated C strings in `argv`.
+	let ptr = unsafe { *argv.add(index) };
+	if ptr.is_null() {
+		return None;
+	}
+	Some(
+		unsafe { std::ffi::CStr::from_ptr(ptr) }
+			.to_string_lossy()
+			.into_owned(),
+	)
+}
+
 // call_ext(dll, "byond_speedups_init")()
 // Returns "SUCCESS" or why the patches were not installed.
 #[unsafe(no_mangle)]
@@ -151,4 +171,66 @@ pub extern "C" fn byond_speedups_turf_slots(
 	return byond_return(turf_slot_probe::probe());
 	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]
 	byond_return("turf_slot_probe_error=\"only exists for 32-bit Linux\"".to_owned())
+}
+
+// call_ext(dll, "byond_speedups_set_client_update_divisor")("\ref[client]",
+// "[divisor]") Sets the server-side map update divisor floor (`1..=255`) for a
+// connected client. Returns "" on success or an error message.
+#[unsafe(no_mangle)]
+pub extern "C" fn byond_speedups_set_client_update_divisor(
+	argc: c_int,
+	argv: *const *const c_char,
+) -> *const c_char {
+	#[cfg(all(target_os = "linux", target_arch = "x86"))]
+	{
+		if argc != 2 {
+			return byond_return(
+				"expected two arguments: client \\ref and divisor (1..=255)".to_owned(),
+			);
+		}
+		let Some(client_ref) = byond_arg(argc, argv, 0) else {
+			return byond_return("missing client \\ref argument".to_owned());
+		};
+		let Some(divisor_text) = byond_arg(argc, argv, 1) else {
+			return byond_return("missing divisor argument".to_owned());
+		};
+		byond_return(
+			patches::client_update_divisor::set_for_ref(&client_ref, &divisor_text)
+				.err()
+				.unwrap_or_default(),
+		)
+	}
+	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+	{
+		let _ = (argc, argv);
+		byond_return("client_update_divisor only exists for 32-bit Linux".to_owned())
+	}
+}
+
+// call_ext(dll, "byond_speedups_get_client_update_divisor")("\ref[client]")
+// Returns the live map update divisor ("1".."255") for a connected client, or
+// "error: ..." on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn byond_speedups_get_client_update_divisor(
+	argc: c_int,
+	argv: *const *const c_char,
+) -> *const c_char {
+	#[cfg(all(target_os = "linux", target_arch = "x86"))]
+	{
+		if argc != 1 {
+			return byond_return("error: expected one argument: client \\ref".to_owned());
+		}
+		let Some(client_ref) = byond_arg(argc, argv, 0) else {
+			return byond_return("error: missing client \\ref argument".to_owned());
+		};
+		byond_return(
+			patches::client_update_divisor::get_for_ref(&client_ref)
+				.map_or_else(|err| format!("error: {err}"), |div| div.to_string()),
+		)
+	}
+	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]
+	{
+		let _ = (argc, argv);
+		byond_return("error: client_update_divisor only exists for 32-bit Linux".to_owned())
+	}
 }

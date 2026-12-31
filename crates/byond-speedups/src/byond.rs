@@ -14,6 +14,7 @@ pub const TAG_TURF: u8 = 0x01;
 pub const TAG_OBJ: u8 = 0x02;
 pub const TAG_MOB: u8 = 0x03;
 pub const TAG_AREA: u8 = 0x04;
+pub const TAG_CLIENT: u8 = 0x05;
 pub const TAG_STRING: u8 = 0x06;
 pub const TAG_MOB_TYPE: u8 = 0x08;
 pub const TAG_OBJ_TYPE: u8 = 0x09;

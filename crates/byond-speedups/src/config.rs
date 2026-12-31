@@ -30,6 +30,7 @@ pub(crate) struct SpeedupsConfig {
 	hub_socket_guard: Option<SwitchValue>,
 	turf_var_tail_insert: Option<SwitchValue>,
 	icon_frame_share: Option<SwitchValue>,
+	client_update_divisor: Option<SwitchValue>,
 	string_rebuild: Option<ModeValue>,
 	map_seen_sweep: Option<ModeValue>,
 	map_unchanged_check: Option<ModeValue>,
@@ -127,6 +128,7 @@ impl SpeedupsConfig {
 			"BYOND_SPEEDUPS_HUB_SOCKET_GUARD" => self.hub_socket_guard,
 			"BYOND_SPEEDUPS_TURF_VAR_TAIL_INSERT" => self.turf_var_tail_insert,
 			"BYOND_SPEEDUPS_ICON_FRAME_SHARE" => self.icon_frame_share,
+			"BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR" => self.client_update_divisor,
 			_ => None,
 		};
 		value.map(|v| v.0)
@@ -239,6 +241,7 @@ mod tests {
 			hub-socket-guard = false
 			refcount-split-loads = "off"
 			integer-truth-test = true
+			client-update-divisor = "off"
 			procshare = "off"
 			map-track-index = "check"
 			turf-slot-hash = false
@@ -250,6 +253,7 @@ mod tests {
 		assert!(!resolve_switch_on("BYOND_SPEEDUPS_HUB_SOCKET_GUARD", None, &cfg).unwrap());
 		assert!(!resolve_switch_on("BYOND_SPEEDUPS_REFCOUNT_SPLIT_LOADS", None, &cfg).unwrap());
 		assert!(resolve_switch_on("BYOND_SPEEDUPS_INTEGER_TRUTH_TEST", None, &cfg).unwrap());
+		assert!(!resolve_switch_on("BYOND_SPEEDUPS_CLIENT_UPDATE_DIVISOR", None, &cfg).unwrap());
 		assert_eq!(
 			resolve_mode("BYOND_SPEEDUPS_PROCSHARE", None, &cfg).unwrap(),
 			Mode::Off

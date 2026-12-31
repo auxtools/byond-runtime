@@ -151,6 +151,7 @@
 	var/obj/hud_item/temp_hud = new /obj/hud_item
 	var/list/image/global_vis_images = list()
 	var/turf/vis_anchor = locate(8, 8, 1)
+	var/divisor_failures = 0
 	for(var/tick in 1 to SEND_TICKS)
 		for(var/obj/thing/mover/M as anything in movers)
 			M.act(tick)
@@ -164,6 +165,19 @@
 		// Exercise HUD sync: quiet stretches (periodic 1-in-16 sweeps), in-place
 		// appearance and vis_contents changes, and structural adds/removes/reorders.
 		for(var/client/C)
+			if(mode != "off")
+				if(tick == 10)
+					var/before_div = text2num(call_ext(speedups_dll(), "byond_speedups_get_client_update_divisor")("\ref[C]"))
+					divisor_failures += map_expect(before_div == 1, "initial update divisor was [before_div], expected 1")
+					var/set_err = call_ext(speedups_dll(), "byond_speedups_set_client_update_divisor")("\ref[C]", "2")
+					divisor_failures += map_expect(set_err == "", "set update divisor to 2 failed: [set_err]")
+					var/after_div = text2num(call_ext(speedups_dll(), "byond_speedups_get_client_update_divisor")("\ref[C]"))
+					divisor_failures += map_expect(after_div == 2, "update divisor after set was [after_div], expected 2")
+				if(tick == 30)
+					var/reset_err = call_ext(speedups_dll(), "byond_speedups_set_client_update_divisor")("\ref[C]", "1")
+					divisor_failures += map_expect(reset_err == "", "reset update divisor to 1 failed: [reset_err]")
+					var/restored_div = text2num(call_ext(speedups_dll(), "byond_speedups_get_client_update_divisor")("\ref[C]"))
+					divisor_failures += map_expect(restored_div == 1, "update divisor after reset was [restored_div], expected 1")
 			var/mob/player/P = C.mob
 			if(!istype(P))
 				continue
@@ -237,7 +251,7 @@
 	var/clients = connected_clients()
 	world.log << "MAP_TEST_MODE: [mode], [clients] of [wanted] clients still connected"
 	world.log << "MAP_TEST_STATS: [stats]"
-	var/failures = map_expect(clients == wanted, "a client dropped")
+	var/failures = divisor_failures + map_expect(clients == wanted, "a client dropped")
 	var/list/patches = list("map_seen_sweep", "map_unchanged_check", "map_track_index", "map_walk_starts", "map_turf_prefetch", "map_message_pool_reuse", "map_hud_sync", "map_image_vis_skip")
 	for(var/patch in patches)
 		failures += map_expect(map_stat(stats, patch) == (mode == "off" ? 0 : 1), "[patch] installed is not right for [mode]")
@@ -277,5 +291,9 @@
 		failures += map_expect(map_stat(stats, "client_notify_image_empty") > 0, "client_notify saw 0 empty image notifies")
 		failures += map_expect(map_stat(stats, "client_notify_image_hit") > 0, "client_notify saw 0 image hits")
 		failures += map_expect(map_stat(stats, "client_notify_mismatched") == 0, "client_notify mismatched")
+		failures += map_expect(map_stat(stats, "client_update_divisor") == 1, "client_update_divisor did not install")
+		failures += map_expect(map_stat(stats, "client_update_divisor_sets") >= wanted * 2, "client_update_divisor did not record sets")
+	else
+		failures += map_expect(map_stat(stats, "client_update_divisor") == 0, "client_update_divisor installed when off")
 	world.log << "MAP_TEST_RESULT: [failures ? "FAIL [failures]" : "PASS"]"
 	shutdown()

@@ -8944,6 +8944,28 @@ pub const EXPECT_LINUX: &[Expect] = &[
 			(1694, 0x428CF0),
 		],
 	},
+	Expect {
+		name: "client_slot_init",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x408A30),
+			(1688, 0x408A50),
+			(1689, 0x409430),
+			(1690, 0x40B000),
+			(1694, 0x409810),
+		],
+	},
+	Expect {
+		name: "client_update_divisor_msg_write",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x35C53C),
+			(1688, 0x35C52C),
+			(1689, 0x35CF03),
+			(1690, 0x35EB63),
+			(1694, 0x35D493),
+		],
+	},
 ];
 
 // RECORDER_CATALOG. Each primary shares its table with its altsig, so the two
