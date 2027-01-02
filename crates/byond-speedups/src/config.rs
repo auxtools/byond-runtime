@@ -48,6 +48,8 @@ pub(crate) struct SpeedupsConfig {
 	sight_cache: Option<ModeValue>,
 	overlay_batch: Option<ModeValue>,
 	icon_blend: Option<ModeValue>,
+	icon_cache: Option<ModeValue>,
+	icon_cache_mb: Option<u32>,
 	icon_color: Option<ModeValue>,
 	icon_extract: Option<ModeValue>,
 	icon_read: Option<ModeValue>,
@@ -157,6 +159,7 @@ impl SpeedupsConfig {
 			"BYOND_SPEEDUPS_SIGHT_CACHE" => self.sight_cache,
 			"BYOND_SPEEDUPS_OVERLAY_BATCH" => self.overlay_batch,
 			"BYOND_SPEEDUPS_ICON_BLEND" => self.icon_blend,
+			"BYOND_SPEEDUPS_ICON_CACHE" => self.icon_cache,
 			"BYOND_SPEEDUPS_ICON_COLOR" => self.icon_color,
 			"BYOND_SPEEDUPS_ICON_EXTRACT" => self.icon_extract,
 			"BYOND_SPEEDUPS_ICON_READ" => self.icon_read,
@@ -223,10 +226,44 @@ pub(crate) fn resolve_mode_with_default(
 	}
 }
 
+pub(crate) fn resolve_u32_range(
+	var: &str,
+	env_val: Option<&str>,
+	toml_val: Option<u32>,
+	default: u32,
+	min: u32,
+	max: u32,
+) -> Result<u32, String> {
+	let parsed = match env_val {
+		Some("") | None => toml_val.unwrap_or(default),
+		Some(raw) => raw
+			.parse::<u32>()
+			.map_err(|_| format!("{var} must be an integer in {min}..={max}, not {raw:?}"))?,
+	};
+	if !(min..=max).contains(&parsed) {
+		return Err(format!("{var} must be in {min}..={max}, not {parsed}"));
+	}
+	Ok(parsed)
+}
+
+pub(crate) fn icon_cache_mb(default: u32, min: u32, max: u32) -> Result<u32, String> {
+	let cfg = load()?;
+	let env_val = std::env::var("BYOND_SPEEDUPS_ICON_CACHE_MB").ok();
+	resolve_u32_range(
+		"BYOND_SPEEDUPS_ICON_CACHE_MB",
+		env_val.as_deref(),
+		cfg.icon_cache_mb,
+		default,
+		min,
+		max,
+	)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::{
 		SpeedupsConfig, load_from_path, parse_toml, resolve_mode_with_default, resolve_switch_on,
+		resolve_u32_range,
 	};
 	use crate::code::Mode;
 	use std::path::Path;
@@ -271,6 +308,8 @@ mod tests {
 			sight-cache = true
 			string-hash = "check"
 			scan-mem = "check"
+			icon-cache = "check"
+			icon-cache-mb = 128
 			icon-read = "check"
 			zlib = "off"
 			"#,
@@ -304,6 +343,71 @@ mod tests {
 		assert_eq!(
 			resolve_mode_with_default("BYOND_SPEEDUPS_SCAN_MEM", None, &cfg, Mode::Off).unwrap(),
 			Mode::Check
+		);
+		assert_eq!(
+			resolve_mode("BYOND_SPEEDUPS_ICON_CACHE", None, &cfg).unwrap(),
+			Mode::Check
+		);
+		assert_eq!(
+			resolve_u32_range(
+				"BYOND_SPEEDUPS_ICON_CACHE_MB",
+				None,
+				cfg.icon_cache_mb,
+				96,
+				1,
+				512
+			)
+			.unwrap(),
+			128
+		);
+		assert_eq!(
+			resolve_u32_range(
+				"BYOND_SPEEDUPS_ICON_CACHE_MB",
+				Some("64"),
+				cfg.icon_cache_mb,
+				96,
+				1,
+				512
+			)
+			.unwrap(),
+			64
+		);
+		assert_eq!(
+			resolve_u32_range(
+				"BYOND_SPEEDUPS_ICON_CACHE_MB",
+				Some(""),
+				cfg.icon_cache_mb,
+				96,
+				1,
+				512
+			)
+			.unwrap(),
+			128
+		);
+		assert!(
+			resolve_u32_range("BYOND_SPEEDUPS_ICON_CACHE_MB", Some("0"), None, 96, 1, 512).is_err()
+		);
+		assert!(
+			resolve_u32_range(
+				"BYOND_SPEEDUPS_ICON_CACHE_MB",
+				Some("999"),
+				None,
+				96,
+				1,
+				512
+			)
+			.is_err()
+		);
+		assert!(
+			resolve_u32_range(
+				"BYOND_SPEEDUPS_ICON_CACHE_MB",
+				Some("abc"),
+				None,
+				96,
+				1,
+				512
+			)
+			.is_err()
 		);
 		assert_eq!(
 			resolve_mode("BYOND_SPEEDUPS_ICON_READ", None, &cfg).unwrap(),

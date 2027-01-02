@@ -29,6 +29,9 @@
 //!   (`patches::overlay_batch`);
 //! - SIMD pixel blending and indexed state matching for `/icon/Blend`
 //!   (`patches::icon_blend`);
+//! - byte-budgeted decoded-`.dmi` cache replacing `IconManager`'s 21-entry
+//!   `List 1` cap behind `ServerIconContext::Check`/`Save`
+//!   (`patches::icon_cache`);
 //! - SIMD pixel transforms and lazy clone skipping for `/icon/MapColors`,
 //!   `/icon/SwapColor`, and `/icon/SetIntensity` (`patches::icon_color`);
 //! - single-pass `extractIcon` and direct clone-and-extract for lazy and

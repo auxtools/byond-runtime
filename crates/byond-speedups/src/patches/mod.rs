@@ -14,6 +14,8 @@ mod hub_socket_guard;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_blend;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod icon_cache;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_color;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_extract;
@@ -82,6 +84,7 @@ pub fn install_all() -> Result<(), String> {
 		sight_cache::install(&ctx),
 		overlay_batch::install(&ctx),
 		icon_blend::install(&ctx),
+		icon_cache::install(&ctx),
 		icon_color::install(&ctx),
 		icon_extract::install(&ctx),
 		icon_read::install(&ctx),
@@ -119,6 +122,7 @@ pub fn fast_entry(stock: usize) -> Option<usize> {
 pub fn on_reboot() {
 	sight_cache::on_reboot();
 	map_send::on_reboot();
+	icon_cache::on_reboot();
 	icon_rsc::on_reboot();
 	client_notify::on_reboot();
 	client_update_divisor::on_reboot();
@@ -142,6 +146,7 @@ pub fn summary() -> String {
 		sight_cache::summary(),
 		overlay_batch::summary(),
 		icon_blend::summary(),
+		icon_cache::summary(),
 		icon_color::summary(),
 		icon_extract::summary(),
 		icon_read::summary(),

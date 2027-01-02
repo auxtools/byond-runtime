@@ -35,6 +35,9 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   single-state icon copies (`icon_extract`);
 - SIMD PNG/DMI decoding (`read_png`) backed by `zlib-ng` and `fearless_simd`
   (`icon_read`, `BYOND_SPEEDUPS_ICON_READ`);
+- byte-budgeted decoded-`.dmi` LRU cache behind `ServerIconContext::Check` and
+  `ServerIconContext::Save` (`icon_cache`, `BYOND_SPEEDUPS_ICON_CACHE`,
+  `BYOND_SPEEDUPS_ICON_CACHE_MB`);
 - SIMD PNG/DMI encoding (`writeIcon`, backed by `zlib-ng`) and an O(1) LRU
   op-buffer cache for `/icon/RscFile` (`icon_rsc`);
 - in-process `zlib-ng` replacement for `libext.so`'s 2005 `zlib 1.2.3` exports
@@ -735,7 +738,8 @@ switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`,
 `BYOND_SPEEDUPS_PROCSHARE`, `BYOND_SPEEDUPS_PATHFIND`, `BYOND_SPEEDUPS_SIGHT_CACHE`,
 `BYOND_SPEEDUPS_OVERLAY_BATCH`, `BYOND_SPEEDUPS_ICON_BLEND`,
 `BYOND_SPEEDUPS_ICON_COLOR`, `BYOND_SPEEDUPS_ICON_EXTRACT`, `BYOND_SPEEDUPS_ICON_READ`,
-`BYOND_SPEEDUPS_ICON_RSC`, `BYOND_SPEEDUPS_ZLIB`,
+`BYOND_SPEEDUPS_ICON_CACHE` (with `BYOND_SPEEDUPS_ICON_CACHE_MB` setting the RAM budget in MiB,
+default `96`, range `1..=512`), `BYOND_SPEEDUPS_ICON_RSC`, `BYOND_SPEEDUPS_ZLIB`,
 `BYOND_SPEEDUPS_TEXT_CI`, `BYOND_SPEEDUPS_TURF_SLOT_HASH`, `BYOND_SPEEDUPS_APPEARANCE_HASH`,
 `BYOND_SPEEDUPS_CLIENT_NOTIFY`, and `BYOND_SPEEDUPS_SCAN_MEM` (which defaults to `off` until a
 live `check` round passes and 516.1694 is wired; `BYOND_SPEEDUPS_SCAN_MEM_THREADS` caps its
@@ -815,7 +819,12 @@ have), `procshare_entries` (entries in BYOND's type tables now, read from every 
 `icon_blend_mismatches`. Then `icon_color_*`, `icon_extract_*`, `icon_read_mode`,
 `icon_read_installed`, `icon_read_hits`, `icon_read_header_hits`, `icon_read_palette_hits`,
 `icon_read_rgba_hits`, `icon_read_rgb_hits`, `icon_read_other_hits`, `icon_read_fallbacks`,
-`icon_read_mismatches`, `icon_rsc_mode`,
+`icon_read_mismatches`, `icon_cache_mode`, `icon_cache_installed`,
+`icon_cache_budget_bytes`, `icon_cache_hits`, `icon_cache_misses`,
+`icon_cache_inserts`, `icon_cache_evictions`, `icon_cache_too_large`,
+`icon_cache_clears`, `icon_cache_entries`, `icon_cache_bytes`,
+`icon_cache_peak_bytes`, `icon_cache_checked`, `icon_cache_mismatches`,
+`icon_rsc_mode`,
 `icon_rsc_installed`, `icon_rsc_png_hits`, `icon_rsc_palette_hits`, `icon_rsc_rgba_hits`,
 `icon_rsc_direct_frames`, `icon_rsc_sorts_skipped`, `icon_rsc_png_fallbacks`,
 `icon_rsc_bare_hits`, `icon_rsc_cache_hits`, `icon_rsc_cache_misses`, `icon_rsc_mismatches`,
@@ -1184,6 +1193,71 @@ header and `DMGraphic` field. Verified on 516.1687 and 516.1694 Linux:
   (`icon_read` + `zlib`), with `150` hits (`116` RGBA, `4` palette, `30`
   header-only), `0` fallbacks, and `0` mismatches in `check` mode (remaining
   time is `pixelsToIcon` and `.rsc` I/O).
+
+## Decoded icon cache
+
+Stock DreamDaemon caches decoded `.dmi` resources in `IconManager`'s `List 1`
+with a hard cap of 21 entries (`icon_manager_alloc_list1_entry`), and leaves
+`ServerIconContext`'s `Save` vtable slot pointing at `IconContext::Save`
+(`return 0;`). Whenever a server works with more than 21 `.dmi` sheets (which
+happens constantly during `/icon/Blend`, `/proc/getFlatIcon`, and
+`new /icon(dmi, state, ...)`), `List 1` evicts the oldest sheet and drops its
+`DMIcon`, forcing `icon_ops_load_resource` and `icon_extract` to re-decode the
+full `.dmi` from `.rsc` through `readIcon` and then discard the decoded frames
+again.
+
+`icon_cache` (`BYOND_SPEEDUPS_ICON_CACHE`, TOML `icon-cache`, `on`/`check`/`off`,
+default `on`, plus `BYOND_SPEEDUPS_ICON_CACHE_MB` / `icon-cache-mb`, default
+`96`, range `1..=512`, 516.1687 and 516.1694 Linux) replaces that 21-entry cap
+with a byte-budgeted O(1) LRU cache:
+
+- patches `ServerIconContext`'s vtable slot `[2]` (`Check`) to look up the
+  resource id in an `FxHashMap` + arena doubly-linked LRU in O(1) (promoting
+  any pre-init `List 1` hits on first lookup so `icon_extract`,
+  `icon_ops_load_resource`, and `icon_manager_materialize` all share one cache
+  without code-detour overlap);
+- patches `ServerIconContext`'s vtable slot `[5]` (`Save`) so every cold
+  `readIcon` miss in `icon_ops_load_resource` (and nested DDMI completion)
+  caches a metadata clone via `DMIcon::DMIcon(const DMIcon&)` (sharing each
+  frame's `PixBits` refcount with zero pixel copies, keeping cached objects
+  isolated when callers mutate `a3` in place while `PixBitsShared::Clone`
+  handles copy-on-write on pixel edits);
+- skips composite `DDMI` icons (`icon_type == 6`), estimates real `DMIcon` plus
+  4-byte-per-pixel `ColRGBA` memory directly (stock `DMIcon::EstimateMemory()`
+  omits pixel buffers), evicts LRU entries via `DMIcon::DecRef` whenever live
+  bytes would exceed the budget, and skips icons larger than the budget;
+- detours `icon_manager_clear` so `world.Reboot()` and server teardown release
+  every cached `DMIcon` before resource IDs can be reset.
+
+In `check` mode every non-`DDMI` cache hit opens the `.rsc` stream via
+`ServerIconContext::File`, decodes a fresh `DMIcon` with `readIcon`, and
+compares header fields, graphics, frames, and every RGBA pixel byte (accepting
+in-place `DMGraphic::sort` frame order). Verified on 516.1687 and 516.1694
+Linux:
+
+- `run_tests.sh` on 516.1687 (`off`, `on`, `check`, 30 distinct materialized
+  `.dmi` sheets exceeding the 21-entry cap, cross-sheet `Blend`, copy-on-write
+  isolation, and `world.Reboot()`): bit-identical digests, `711` hits, `622`
+  checked, `0` mismatches, `1` clear on reboot;
+- 32-sheet + composite `DDMI` + COW + `world.Reboot()` probe across both
+  516.1687 and 516.1694 Linux at `96 MB` and `1 MB` budgets (`off`, `on`,
+  `check` = 10 runs): identical digest across all 10 runs; `96 MB` held `34`
+  entries (`2,291,301 B`, `709` hits, `0` evictions, `707` checked, `0`
+  mismatches); `1 MB` triggered `111` evictions staying strictly within budget
+  (`15` live entries, peak `1,002,979 B <= 1,048,576 B`, `621` checked, `0`
+  mismatches);
+- 40 real SS13 `.dmi` sheets (`2,088 KB` compressed / `66.3 MB` decoded RGBA,
+  20 passes of cross-sheet `new(sheet_a, st_a)` + `Blend(new(sheet_b, st_b))`
+  on 516.1687 Linux, median of 3, bit-identical digest across all modes):
+
+| Configuration | Wall time | `icon_read_hits` | `icon_cache_hits` | Speedup |
+|---|---:|---:|---:|---:|
+| Stock (all speedups `off`) | 7,750 ms | - | - | 1.0x |
+| Pre-cache (`icon_extract` + `icon_blend` + `icon_read` + `zlib` + `icon_frame_share`, `icon_cache=off`) | 4,229 ms | 1,200 | 0 | 1.8x |
+| Same + `icon_cache=on` (`96 MB`, `40` entries, `66.3 MB` cached) | 1,204 ms | 40 | 1,600 | 6.4x (3.5x vs pre-cache) |
+
+In `icon_cache=check` mode on that 40-sheet workload, all `1,600` cache hits
+matched fresh `readIcon` decodes with `0` mismatches.
 
 ## Faster `zlib` (`libext.so` to `zlib-ng`)
 

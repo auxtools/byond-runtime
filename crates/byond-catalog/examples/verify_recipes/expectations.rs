@@ -8956,6 +8956,28 @@ pub const EXPECT_LINUX: &[Expect] = &[
 		],
 	},
 	Expect {
+		name: "server_icon_context_vtable",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x6926DC),
+			(1688, 0x6926DC),
+			(1689, 0x6926DC),
+			(1690, 0x6947DC),
+			(1694, 0x69369C),
+		],
+	},
+	Expect {
+		name: "icon_manager_clear",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x425DB0),
+			(1688, 0x425DD0),
+			(1689, 0x4267B0),
+			(1690, 0x428380),
+			(1694, 0x426B90),
+		],
+	},
+	Expect {
 		name: "client_slot_init",
 		kind: ExpectKind::Rva,
 		expected: &[

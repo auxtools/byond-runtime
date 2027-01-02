@@ -3838,6 +3838,36 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		extract: Extract::Entry,
 	},
 	Recipe {
+		name: "server_icon_context_vtable",
+		versions: SPEEDUPS_RANGE,
+		// 6-slot vtable of `ServerIconContext` (`[0]` Clone, `[1]` Load, `[2]`
+		// Check, `[3]` File, `[4]` FreeFile, `[5]` Save), read from the
+		// `mov dword ptr [ebx], offset vtable` inside
+		// `ServerIconContext::Clone`.
+		anchor: Anchor::Signature(
+			SignatureTreatment::OffsetByInt(45),
+			"55 89 E5 56 53 83 EC 0C 6A 0C E8 ?? ?? ?? ?? 83 C4 0C 89 C3 A1 ?? ?? ?? ?? 8B 40 0C \
+			 FF 70 28 FF 35 ?? ?? ?? ?? 53 E8 ?? ?? ?? ?? C7 03 ?? ?? ?? ?? 83 C4 10 8D 65 F8 89 \
+			 D8 5B 5E 5D C3",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
+		name: "icon_manager_clear",
+		versions: SPEEDUPS_RANGE,
+		// `int cdecl (IconManager *mgr)`. Clears List 1, unlinks List 2/3,
+		// frees the icon pixel-size cache, and destroys the cached
+		// `IconContextCallback` on world reboot and server teardown.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"57 56 53 8B 5C 24 10 8B 73 20 39 DE 74 59 85 F6 75 06 EB FE 8D 74 26 00 83 EC 04 56 \
+			 E8 ?? ?? ?? ?? 83 EC 04 56 E8 ?? ?? ?? ?? 8B 46 18 83 C4 10",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
 		name: "client_slot_init",
 		versions: SPEEDUPS_RANGE,
 		// `regparm(2) (Client *client@<eax>, u16 slot_id@<dx>) -> i32`.

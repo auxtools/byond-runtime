@@ -569,6 +569,7 @@
 	var/sight_cache = speedups_sight_cache(mode)
 	var/overlay_batch = speedups_overlay_batch()
 	var/icon_blend = speedups_icon_blend()
+	var/icon_cache = speedups_icon_cache()
 	var/icon_color = speedups_icon_color()
 	var/icon_extract = speedups_icon_extract()
 	var/icon_rsc = speedups_icon_rsc()
@@ -582,7 +583,7 @@
 	world.log << "SPEEDUPS_TEST_MODE: [mode]"
 	world.log << "SPEEDUPS_TEST_STATS: [stats]"
 	world.log << "SPEEDUPS_TEST_LOOKUPS: [count] strings, [misses] not found again"
-	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_color];[icon_extract];[icon_rsc];[zlib_icon_read];[text_ci];[turf_slot_hash];[appearance_hash];[scan_mem]"
+	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_cache];[icon_color];[icon_extract];[icon_rsc];[zlib_icon_read];[text_ci];[turf_slot_hash];[appearance_hash];[scan_mem]"
 
 	var/failures = 0
 	failures += speedups_expect(misses == 0, "[misses] of [count] strings were not found again")
@@ -665,6 +666,14 @@
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_sorts_skipped") > 0, "icon_blend skipped 0 sorts")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_clones_skipped") > 0, "icon_blend skipped 0 shared clones")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_mismatches") == 0, "icon_blend disagreed with stock")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_installed") == 1, "icon_cache did not install")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_hits") > 0, "icon_cache had 0 hits")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_inserts") >= 30, "icon_cache inserted fewer than 30 sheets")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_entries") >= 30, "icon_cache held fewer than 30 sheets")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_bytes") > 0 && speedups_stat(stats, "icon_cache_bytes") <= speedups_stat(stats, "icon_cache_budget_bytes"), "icon_cache bytes out of budget")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_mismatches") == 0, "icon_cache disagreed with stock")
+		if(mode == "check")
+			failures += speedups_expect(speedups_stat(stats, "icon_cache_checked") > 0, "icon_cache checked 0 hits in check mode")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_installed") == 1, "icon_color did not install")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_map_hits") > 0, "icon_color had 0 map hits")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_swap_hits") > 0, "icon_color had 0 swap hits")
@@ -771,6 +780,8 @@
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_installed") == 0, "icon_blend installed when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_icon_hits") == 0, "icon_blend counted icon hits when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_blend_col_hits") == 0, "icon_blend counted col hits when off")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_installed") == 0, "icon_cache installed when off")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_hits") == 0, "icon_cache counted hits when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_installed") == 0, "icon_color installed when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_map_hits") == 0, "icon_color counted map hits when off")
 		failures += speedups_expect(speedups_stat(stats, "icon_color_swap_hits") == 0, "icon_color counted swap hits when off")
@@ -865,10 +876,16 @@
 		if(ref("post_reboot_str_[i]") != ref(s))
 			post_string_misses++
 	post_strings.Cut()
+	// Exercise icon_cache across a world reboot too (must have cleared on teardown)
+	var/icon/post_ic = new('speedups.dmi', "base")
+	var/post_ic_px = speedups_icon_pixels(post_ic)
+	var/icon/post_ic2 = new('speedups.dmi', "base")
+	var/post_ic_ok = (post_ic_px == speedups_icon_pixels(post_ic2))
 	var/stats = call_ext(speedups_dll(), "byond_speedups_stats")()
 	world.log << "SPEEDUPS_TEST_REBOOT_STATS: [stats]"
 	var/failures = speedups_expect(proc_names == before, "proc lookups answered differently after the reboot")
 	failures += speedups_expect(post_string_misses == 0, "string interning missed [post_string_misses] times after reboot")
+	failures += speedups_expect(post_ic_ok, "icon_cache pixels changed after reboot")
 	failures += speedups_expect(length(post_reboot_v) > 0, "view() empty after reboot")
 	failures += speedups_expect(isnull(reboot_list[1]) && isnull(post_t.speedups_mark), "scan_mem failed to clear refs after reboot")
 	var/string_hash_mode = world.GetConfig("env", "BYOND_SPEEDUPS_STRING_HASH") || mode
@@ -877,6 +894,8 @@
 		failures += speedups_expect(speedups_stat(stats, "string_hash_mismatched") == 0, "string_hash mismatched after reboot")
 	if(mode != "off")
 		failures += speedups_expect(speedups_stat(stats, "sight_cache_mismatches") == 0, "sight_cache mismatched after reboot")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_clears") > 0, "icon_cache did not clear on world teardown")
+		failures += speedups_expect(speedups_stat(stats, "icon_cache_mismatches") == 0, "icon_cache mismatched after reboot")
 		failures += speedups_expect(speedups_stat(stats, "turf_slot_hash_resets") > 0, "turf_slot_hash did not reset on world teardown")
 		failures += speedups_expect(speedups_stat(stats, "turf_slot_hash_mismatched") == 0, "turf_slot_hash mismatched after reboot")
 		failures += speedups_expect(speedups_stat(stats, "appearance_hash_resets") > 0, "appearance_hash did not reset on world teardown")
@@ -1885,3 +1904,46 @@
 	fdel(rgba_path)
 
 	return "zlib_icon_read [length(rows)] [md5(jointext(rows, ";"))]"
+
+// Exercises `BYOND_SPEEDUPS_ICON_CACHE` past stock `IconManager` List 1's
+// 21-entry cap: builds 30 distinct materialized multi-state `.dmi` resources,
+// extracts states from all 30 across multiple passes (including sheets 1..9
+// that List 1 evicts), blends across sheets, and verifies COW isolation when
+// mutating an extracted copy.
+/proc/speedups_icon_cache()
+	var/list/sheets = list()
+	for(var/i in 1 to 30)
+		var/icon/sheet = new('speedups.dmi')
+		for(var/s in 1 to 3)
+			var/icon/tile = new('speedups.dmi', "base")
+			tile.DrawBox(rgb((i * 19 + s * 41) % 256, (i * 37 + s * 13) % 256, (i * 53 + s * 7) % 256, 230), 2, 2, 20 + s * 3, 20 + (i % 8))
+			sheet.Insert(tile, "st_[s]", SOUTH, 1)
+		// Force materialization so `RscFile()` writes a standalone PNG `.dmi`.
+		sheet.DrawBox(rgb(i * 7, 100, 200), 1, 1, 4, 4)
+		sheets += sheet.RscFile()
+
+	var/list/rows = list()
+	// Pass 1: cold decode all 30 sheets (exceeds stock's 21-entry List 1).
+	for(var/i in 1 to 30)
+		var/icon/e1 = new(sheets[i], "st_1", SOUTH, 1)
+		rows += "p1_[i]=[speedups_icon_pixels(e1)]"
+
+	// Pass 2: re-read sheets 1..30 (including 1..9 evicted from stock List 1)
+	// via lazy extract, cross-sheet Blend, and icon_states().
+	for(var/i in 1 to 30)
+		var/icon/e2 = new(sheets[i], "st_2", SOUTH, 1)
+		var/icon/ov = new(sheets[31 - i], "st_3", SOUTH, 1)
+		e2.Blend(ov, ICON_OVERLAY, 2, 2)
+		rows += "p2_[i]=[speedups_icon_pixels(e2)]:[length(icon_states(sheets[i]))]"
+
+	// COW isolation: mutating an extracted/blended copy must never corrupt the
+	// cached `DMIcon` or its shared `PixBits`.
+	var/icon/orig = new(sheets[1], "st_1", SOUTH, 1)
+	var/before_px = speedups_icon_pixels(orig)
+	orig.DrawBox("#ff00ffff", 1, 1, 32, 32)
+	orig.MapColors(0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0, 0, 0)
+	var/icon/fresh = new(sheets[1], "st_1", SOUTH, 1)
+	var/after_px = speedups_icon_pixels(fresh)
+	rows += "cow=[before_px == after_px]:[speedups_icon_pixels(orig) != before_px]"
+
+	return "icon_cache [length(rows)] [md5(jointext(rows, ";"))]"
