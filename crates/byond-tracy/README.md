@@ -27,6 +27,11 @@ zone named and the per-proc call counts matching what the DM source calls.
   number or any one part. `byond_tracy_status()["path"]` stays the name without
   the number. `byond_tracy_move` carries every part (below).
 
+- Procs are named by BYOND's own path, such as `/datum/foo/proc/bar`,
+  `/mob/verb/say` and `/proc/baz`, as the C byond-tracy names them. An override
+  has no `/proc/` in its path. Captures from older builds leave out
+  `/proc/` and `/verb/` everywhere.
+
 - Recording starts at the next `server_tick` with no proc running, so a start
   called from a proc shows nothing until that proc returns or sleeps.
 - The game thread never waits on a capture that is running, with two small
