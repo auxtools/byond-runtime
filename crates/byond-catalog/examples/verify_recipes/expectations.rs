@@ -8945,6 +8945,17 @@ pub const EXPECT_LINUX: &[Expect] = &[
 		],
 	},
 	Expect {
+		name: "read_png",
+		kind: ExpectKind::Rva,
+		expected: &[
+			(1687, 0x575270),
+			(1688, 0x575290),
+			(1689, 0x575DD0),
+			(1690, 0x577A40),
+			(1694, 0x576260),
+		],
+	},
+	Expect {
 		name: "client_slot_init",
 		kind: ExpectKind::Rva,
 		expected: &[

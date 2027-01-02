@@ -33,8 +33,12 @@ DreamDaemon speed patches that have nothing to do with compiling procs, all on
   `/icon/SwapColor`, and `/icon/SetIntensity` (`icon_color`);
 - single-pass `extractIcon` and direct clone-and-extract for lazy and materialized
   single-state icon copies (`icon_extract`);
-- SIMD PNG/DMI encoding (`writeIcon`) and an O(1) LRU op-buffer cache for `/icon/RscFile`
-  (`icon_rsc`);
+- SIMD PNG/DMI decoding (`read_png`) backed by `zlib-ng` and `fearless_simd`
+  (`icon_read`, `BYOND_SPEEDUPS_ICON_READ`);
+- SIMD PNG/DMI encoding (`writeIcon`, backed by `zlib-ng`) and an O(1) LRU
+  op-buffer cache for `/icon/RscFile` (`icon_rsc`);
+- in-process `zlib-ng` replacement for `libext.so`'s 2005 `zlib 1.2.3` exports
+  (`zlib`, `BYOND_SPEEDUPS_ZLIB`);
 - SIMD case-insensitive ASCII paths for `findtext`, `replacetext`, `uppertext`, and
   `lowertext` (`text_ci`);
 - an open-addressed hash table and O(1) free-slot stack replacing BYOND's fixed
@@ -730,7 +734,8 @@ Anything else is an error, so a typo does not run as `on`.
 switches, `BYOND_SPEEDUPS_LOC_LIST_INDEX`, `BYOND_SPEEDUPS_PROC_NAME_LOOKUP`,
 `BYOND_SPEEDUPS_PROCSHARE`, `BYOND_SPEEDUPS_PATHFIND`, `BYOND_SPEEDUPS_SIGHT_CACHE`,
 `BYOND_SPEEDUPS_OVERLAY_BATCH`, `BYOND_SPEEDUPS_ICON_BLEND`,
-`BYOND_SPEEDUPS_ICON_COLOR`, `BYOND_SPEEDUPS_ICON_EXTRACT`, `BYOND_SPEEDUPS_ICON_RSC`,
+`BYOND_SPEEDUPS_ICON_COLOR`, `BYOND_SPEEDUPS_ICON_EXTRACT`, `BYOND_SPEEDUPS_ICON_READ`,
+`BYOND_SPEEDUPS_ICON_RSC`, `BYOND_SPEEDUPS_ZLIB`,
 `BYOND_SPEEDUPS_TEXT_CI`, `BYOND_SPEEDUPS_TURF_SLOT_HASH`, `BYOND_SPEEDUPS_APPEARANCE_HASH`,
 `BYOND_SPEEDUPS_CLIENT_NOTIFY`, and `BYOND_SPEEDUPS_SCAN_MEM` (which defaults to `off` until a
 live `check` round passes and 516.1694 is wired; `BYOND_SPEEDUPS_SCAN_MEM_THREADS` caps its
@@ -807,10 +812,16 @@ have), `procshare_entries` (entries in BYOND's type tables now, read from every 
 `overlay_batch_mismatches`. Then `icon_blend_mode`, `icon_blend_installed`,
 `icon_blend_icon_hits`, `icon_blend_col_hits`, `icon_blend_frames`,
 `icon_blend_sorts_skipped`, `icon_blend_clones_skipped`, `icon_blend_fallbacks`, and
-`icon_blend_mismatches`. Then `icon_color_*`, `icon_extract_*`, `icon_rsc_mode`,
+`icon_blend_mismatches`. Then `icon_color_*`, `icon_extract_*`, `icon_read_mode`,
+`icon_read_installed`, `icon_read_hits`, `icon_read_header_hits`, `icon_read_palette_hits`,
+`icon_read_rgba_hits`, `icon_read_rgb_hits`, `icon_read_other_hits`, `icon_read_fallbacks`,
+`icon_read_mismatches`, `icon_rsc_mode`,
 `icon_rsc_installed`, `icon_rsc_png_hits`, `icon_rsc_palette_hits`, `icon_rsc_rgba_hits`,
 `icon_rsc_direct_frames`, `icon_rsc_sorts_skipped`, `icon_rsc_png_fallbacks`,
 `icon_rsc_bare_hits`, `icon_rsc_cache_hits`, `icon_rsc_cache_misses`, `icon_rsc_mismatches`,
+`zlib_mode`, `zlib_installed`, `zlib_compress`, `zlib_uncompress`, `zlib_crc32`,
+`zlib_adler32`, `zlib_deflate`, `zlib_inflate`, `zlib_preinit_fallbacks`, `zlib_checked`,
+`zlib_mismatches`,
 and `text_ci_mode`,
 `text_ci_installed`, `text_ci_find_hits`, `text_ci_find_fallbacks`,
 `text_ci_replace_hits`, `text_ci_replace_noops`, `text_ci_replace_fallbacks`,
@@ -1105,7 +1116,8 @@ Turning a dynamic `/icon` into a resource file (`I.RscFile()`, `fcopy`, `browse_
 - classifies binary vs semi-transparent alpha and selects `None`/`Sub`/`Up` RGBA scanline
   filters using `fearless_simd`, builds palettes in one pass with transparent pre-mapped to
   index 0 (emitting `None`-filtered 1/2/4/8-bit palette scanlines), and compresses `zTXt`
-  and `IDAT` with a reused `zlib-rs` deflate state (level 2, SIMD-accelerated on x86);
+  and `IDAT` with a reused statically linked 32-bit `zlib-ng` deflate state (level 2,
+  runtime AVX2 / AVX-512 / PCLMULQDQ dispatch);
 - replaces `icon_save_rsc`'s RB-tree cache with a zero-alloc bare-resource fast path and an
   O(1) `FxHashMap` + doubly-linked 1,000-entry / 600s LRU cache, patching `icon_save_rsc +
   0x5DA` in `on` mode so stock's RB-tree stays empty (and clearing our cache on world reboot).
@@ -1128,6 +1140,91 @@ including lazy materialization and `.rsc` I/O):
 byond-re has a bpftrace script that times each rebuild, and it probes the same
 call (`0x2D52AD`). It has not been tried with this patch installed; do not run
 them together.
+
+## Fast PNG/DMI decoding (`read_png`)
+
+Stock `libbyond.so` decodes every PNG and `.dmi` file through a single reader
+(`read_png`, backing `readIcon`, `readIconPixels`, `readPixels`, `getIconDirs`,
+`getIconPixelSize`, and `getIconFullPixelCount`) built on `libpng 1.2.18` (2007)
+and `zlib 1.2.3` (2005) inside `libext.so`. It uses `setjmp`, per-row `malloc`s,
+a separate full-sheet copy into `malloc(4 * w * h)`, and a `strdup`/`sscanf`/
+`realloc` parser for DMI `Description`/`Comment` text chunks.
+
+`icon_read` (`BYOND_SPEEDUPS_ICON_READ`, TOML `icon-read`, `on`/`check`/`off`,
+default `on`, 516.1687 and 516.1694 Linux) detours `read_png`:
+
+- streams PNG chunks directly from `FILE*` (stopping at `IDAT` on header-only
+  metadata queries and at `IEND` on embedded `.rsc` streams, verifying every
+  chunk CRC with `zlib-ng`);
+- inflates `IDAT` and `zTXt` through a reusable game-thread `zlib-ng` inflater,
+  unfilters scanlines (`Up` via `fearless_simd`), and expands directly into the
+  caller's `libc::malloc` RGBA8888 output buffer without a second copy;
+- handles PNG color types `0` (grayscale), `2` (RGB), `3` (palette), `4`
+  (gray+alpha), and `6` (RGBA) at bit depths `1`/`2`/`4`/`8`/`16` plus `tRNS`
+  transparency (comparing 16-bit `tRNS` before high-byte truncation to match
+  `png_set_strip_16` + `png_set_tRNS_to_alpha`), and parses DMI `Description`/
+  `Comment` chunks without `sscanf` or `strdup`;
+- rewinds `FILE*` and falls back to stock `read_png` for Adam7 interlaced PNGs,
+  corrupt/truncated streams, or non-game-thread calls.
+
+In `check` mode every handled call rewinds `FILE*`, runs stock `read_png`, and
+compares return value, dimensions, every RGBA pixel byte, and every `DMIcon`
+header and `DMGraphic` field. Verified on 516.1687 and 516.1694 Linux:
+
+- `run_tests.sh` (`off`, `on`, `check`) on both 516.1687 and 516.1694:
+  bit-identical digests, `0` mismatches;
+- 18-format live DreamDaemon matrix (RGBA 8/16, RGB 8/16 + `tRNS`, palette
+  1/2/4/8 + `tRNS`, grayscale 1/2/4/8/16 + `tRNS`, gray+alpha 8/16, all five
+  PNG filters, multi-`IDAT`, `zTXt` and `tEXt` DMI metadata, non-DMI
+  `Description`, and Adam7 interlaced fallback): bit-identical digests across
+  `off`/`on`/`check`, `0` mismatches, `2` Adam7 fallbacks;
+- 30 real SS13 station `.dmi` sheets (1.8 MB total, 4 rounds = 120 full-sheet
+  `new(file(...))` loads in 516.1687 DreamDaemon, all other speedups off,
+  median of 3): `1,953 ms` stock -> `1,781 ms` (`zlib` only) -> `1,572 ms`
+  (`icon_read` + `zlib`), with `150` hits (`116` RGBA, `4` palette, `30`
+  header-only), `0` fallbacks, and `0` mismatches in `check` mode (remaining
+  time is `pixelsToIcon` and `.rsc` I/O).
+
+## Faster `zlib` (`libext.so` to `zlib-ng`)
+
+`libext.so` statically bundles scalar SSE2/x87 `zlib 1.2.3` (2005), which
+`libbyond.so` calls for network packet compression, gzip resource/savefile
+streams, and CRCs, and `libext.so`'s `libpng 1.2.18` calls whenever stock PNG
+paths run.
+
+`zlib` (`BYOND_SPEEDUPS_ZLIB`, TOML `zlib`, `on`/`check`/`off`, default `on`,
+516.1687 and 516.1694 Linux) detours all 17 exported `zlib` functions in the
+loaded `libext.so` (`compress`, `compress2`, `compressBound`, `uncompress`,
+`crc32`, `adler32`, `deflateInit_`, `deflateInit2_`, `deflate`, `deflateReset`,
+`deflateParams`, `deflateEnd`, `inflateInit_`, `inflateInit2_`, `inflate`,
+`inflateReset`, `inflateEnd`) onto statically linked 32-bit `zlib-ng`
+(`libz-ng-sys`, runtime SSE2 / SSSE3 / SSE4.1 / SSE4.2 / PCLMULQDQ / AVX2 /
+AVX-512 dispatch). Because `byond_speedups_init` runs after world load,
+stateful hooks track live `zlib-ng` `z_stream.state` pointers in an `RwLock`
+hash set and forward pre-init stock streams untouched to `libext.so`.
+
+In `check` mode every `crc32`, `adler32`, and `uncompress` call is verified
+byte-for-byte against stock `libext.so`, every `compress`/`compress2`/
+`deflate` output is roundtrip-inflated through stock `zlib 1.2.3`, and every
+`inflate` stream is cross-checked against a shadow stock `zlib 1.2.3` inflater
+(a thread-local guard keeps stock's internal calls on `libext.so`). Verified on
+516.1687 and 516.1694 Linux (`run_tests.sh`, 18-format PNG/DMI matrix, and a
+32-bit C host linking `/usr/local/byond/bin/libext.so` directly across all 17
+symbols, raw `-15` / zlib `15` / gzip `31` streams, `deflateReset`/
+`deflateParams`/`inflateReset`, and pre-init stock stream handoff: `0`
+mismatches).
+
+Measured on 32-bit Linux (WSL2, 128 KB buffer, median of 3, `libext.so`
+`zlib 1.2.3` vs `zlib-ng 2.3.3`):
+
+| Operation | Stock (`zlib 1.2.3`) | Patched (`zlib-ng 2.3.3`) | Speedup |
+|---|---:|---:|---:|
+| `crc32` (2,000x 128 KB) | 161.5 ms (1,548 MB/s) | 13.6 ms (18,438 MB/s) | 11.9x |
+| `adler32` (2,000x 128 KB) | 76.7 ms (3,258 MB/s) | 5.5 ms (45,510 MB/s) | 13.9x |
+| `compress` (80x 128 KB) | 269.0 ms (37 MB/s) | 214.4 ms (47 MB/s) | 1.25x |
+| `uncompress` (400x 128 KB) | 51.2 ms | 52.0 ms | 0.98x |
+
+Note: building `byond-speedups` on Linux requires `cmake` (for `libz-ng-sys`).
 
 ## Per-client update divisor
 
@@ -1365,5 +1462,7 @@ likely larger. A Monkestation boot in `check` mode is the real answer.
 ## License
 
 MPL-2.0. The patches ported or adapted from [dmfast](https://github.com/blue-tarpaulin/dmfast) are
-under BSD-3-Clause; the notice is kept in each source file they apply to and in
-[`THIRD-PARTY-LICENSES.txt`](../../THIRD-PARTY-LICENSES.txt), which ships with prebuilt releases.
+under BSD-3-Clause, and prebuilt Linux binaries statically link
+[zlib-ng](https://github.com/zlib-ng/zlib-ng) under the zlib License; the notices are kept in each
+source file they apply to and in [`THIRD-PARTY-LICENSES.txt`](../../THIRD-PARTY-LICENSES.txt),
+which ships with prebuilt releases.

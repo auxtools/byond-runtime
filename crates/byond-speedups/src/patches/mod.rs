@@ -20,6 +20,8 @@ mod icon_extract;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_frame_share;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod icon_read;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod icon_rsc;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod integer_truth_test;
@@ -50,6 +52,8 @@ mod text_ci;
 pub(crate) mod turf_slot_hash;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod turf_var_tail_insert;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+mod zlib;
 
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 use crate::{byond, code::InstallCtx};
@@ -80,6 +84,7 @@ pub fn install_all() -> Result<(), String> {
 		icon_blend::install(&ctx),
 		icon_color::install(&ctx),
 		icon_extract::install(&ctx),
+		icon_read::install(&ctx),
 		icon_rsc::install(&ctx),
 		text_ci::install(&ctx),
 		turf_slot_hash::install(&ctx),
@@ -87,6 +92,7 @@ pub fn install_all() -> Result<(), String> {
 		client_notify::install(&ctx),
 		client_update_divisor::install(&ctx),
 		scan_mem::install(&ctx),
+		zlib::install(&ctx),
 	]
 	.into_iter()
 	.chain(map_send::install(&ctx))
@@ -138,6 +144,7 @@ pub fn summary() -> String {
 		icon_blend::summary(),
 		icon_color::summary(),
 		icon_extract::summary(),
+		icon_read::summary(),
 		icon_rsc::summary(),
 		text_ci::summary(),
 		turf_slot_hash::summary(),
@@ -145,6 +152,7 @@ pub fn summary() -> String {
 		client_notify::summary(),
 		client_update_divisor::summary(),
 		scan_mem::summary(),
+		zlib::summary(),
 	]
 	.join(" ");
 	#[cfg(not(all(target_os = "linux", target_arch = "x86")))]

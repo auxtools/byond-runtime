@@ -33,8 +33,12 @@
 //!   `/icon/SwapColor`, and `/icon/SetIntensity` (`patches::icon_color`);
 //! - single-pass `extractIcon` and direct clone-and-extract for lazy and
 //!   materialized single-state icon copies (`patches::icon_extract`);
-//! - SIMD PNG/DMI encoding (`writeIcon`) and O(1) LRU op-buffer caching for
-//!   `/icon/RscFile` (`patches::icon_rsc`);
+//! - SIMD PNG/DMI decoding (`read_png`) backed by `zlib-ng` and `fearless_simd`
+//!   (`patches::icon_read`);
+//! - SIMD PNG/DMI encoding (`writeIcon`, backed by `zlib-ng`) and O(1) LRU
+//!   op-buffer caching for `/icon/RscFile` (`patches::icon_rsc`);
+//! - in-process `zlib-ng` replacement for `libext.so`'s 2005 `zlib 1.2.3`
+//!   exports (`patches::zlib`);
 //! - SIMD case-insensitive ASCII paths for `findtext`, `replacetext`,
 //!   `uppertext`, and `lowertext` (`patches::text_ci`);
 //! - an open-addressed hash table replacing BYOND's fixed 1,024-bucket turf
@@ -104,6 +108,8 @@ mod config;
 mod patches;
 #[cfg(all(target_os = "linux", target_arch = "x86"))]
 mod turf_slot_probe;
+#[cfg(all(target_os = "linux", target_arch = "x86"))]
+pub(crate) mod zng;
 
 /// Installs every patch, once. Each one installs or fails on its own; the
 /// error lists every failure. Later calls return the first call's answer, so a

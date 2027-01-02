@@ -43,6 +43,7 @@ use crate::{
 		icon_blend::{DmIcon, GraphicSortFn, IconDtorFn},
 		icon_extract::{IconMetricFn, IconOpsBuf, icons_equal},
 	},
+	zng::Inflate,
 };
 use cache::OpRscCache;
 use fearless_simd::Level;
@@ -58,7 +59,6 @@ use std::{
 		atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
 	},
 };
-use zlib_rs::{Inflate, InflateFlush, Status};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -232,25 +232,12 @@ fn extract_png_description(png: &[u8]) -> Option<Vec<u8>> {
 		}
 		let data = &png[pos + 8..pos + 8 + len];
 		if ty == b"zTXt" && data.starts_with(b"Description\0\0") {
-			let mut inf = Inflate::new(true, 15);
-			let mut out = vec![0u8; (data.len() * 4).max(256)];
-			let mut in_off = 13usize;
-			let mut out_off = 0usize;
-			loop {
-				match inf.decompress(&data[in_off..], &mut out[out_off..], InflateFlush::Finish) {
-					Ok(Status::StreamEnd) => {
-						out.truncate(inf.total_out() as usize);
-						return Some(out);
-					}
-					Ok(Status::Ok | Status::BufError) => {
-						in_off = 13 + inf.total_in() as usize;
-						out_off = inf.total_out() as usize;
-						let new_len = out.len().saturating_mul(2).max(out_off + 256);
-						out.resize(new_len, 0);
-					}
-					Err(_) => return None,
-				}
+			let mut inf = Inflate::new();
+			let mut out = Vec::new();
+			if inf.decompress_vec(&data[13..], &mut out, 16 * 1024 * 1024) {
+				return Some(out);
 			}
+			return None;
 		}
 		pos += 12 + len;
 	}

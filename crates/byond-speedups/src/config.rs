@@ -50,12 +50,14 @@ pub(crate) struct SpeedupsConfig {
 	icon_blend: Option<ModeValue>,
 	icon_color: Option<ModeValue>,
 	icon_extract: Option<ModeValue>,
+	icon_read: Option<ModeValue>,
 	icon_rsc: Option<ModeValue>,
 	text_ci: Option<ModeValue>,
 	turf_slot_hash: Option<ModeValue>,
 	appearance_hash: Option<ModeValue>,
 	client_notify: Option<ModeValue>,
 	scan_mem: Option<ModeValue>,
+	zlib: Option<ModeValue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,12 +159,14 @@ impl SpeedupsConfig {
 			"BYOND_SPEEDUPS_ICON_BLEND" => self.icon_blend,
 			"BYOND_SPEEDUPS_ICON_COLOR" => self.icon_color,
 			"BYOND_SPEEDUPS_ICON_EXTRACT" => self.icon_extract,
+			"BYOND_SPEEDUPS_ICON_READ" => self.icon_read,
 			"BYOND_SPEEDUPS_ICON_RSC" => self.icon_rsc,
 			"BYOND_SPEEDUPS_TEXT_CI" => self.text_ci,
 			"BYOND_SPEEDUPS_TURF_SLOT_HASH" => self.turf_slot_hash,
 			"BYOND_SPEEDUPS_APPEARANCE_HASH" => self.appearance_hash,
 			"BYOND_SPEEDUPS_CLIENT_NOTIFY" => self.client_notify,
 			"BYOND_SPEEDUPS_SCAN_MEM" => self.scan_mem,
+			"BYOND_SPEEDUPS_ZLIB" => self.zlib,
 			_ => None,
 		};
 		value.map(|v| v.0)
@@ -267,6 +271,8 @@ mod tests {
 			sight-cache = true
 			string-hash = "check"
 			scan-mem = "check"
+			icon-read = "check"
+			zlib = "off"
 			"#,
 		)
 		.unwrap();
@@ -298,6 +304,14 @@ mod tests {
 		assert_eq!(
 			resolve_mode_with_default("BYOND_SPEEDUPS_SCAN_MEM", None, &cfg, Mode::Off).unwrap(),
 			Mode::Check
+		);
+		assert_eq!(
+			resolve_mode("BYOND_SPEEDUPS_ICON_READ", None, &cfg).unwrap(),
+			Mode::Check
+		);
+		assert_eq!(
+			resolve_mode("BYOND_SPEEDUPS_ZLIB", None, &cfg).unwrap(),
+			Mode::Off
 		);
 	}
 

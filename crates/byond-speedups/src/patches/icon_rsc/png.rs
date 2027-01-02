@@ -14,9 +14,12 @@ use super::{
 		pack_indexed_scanlines, palette_bit_depth,
 	},
 };
-use crate::patches::{
-	icon_blend::{DmGraphic, DmIcon},
-	icon_extract::is_graphic_sorted,
+use crate::{
+	patches::{
+		icon_blend::{DmGraphic, DmIcon},
+		icon_extract::is_graphic_sorted,
+	},
+	zng::{self, Deflate},
 };
 use fearless_simd::Level;
 use std::{
@@ -25,7 +28,6 @@ use std::{
 	ptr, slice,
 	sync::atomic::Ordering::Relaxed,
 };
-use zlib_rs::{Deflate, DeflateFlush, Status, crc32};
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -55,7 +57,7 @@ pub(super) struct PngScratch {
 impl PngScratch {
 	pub fn new() -> Self {
 		Self {
-			deflate: Deflate::new(ZLIB_LEVEL, true, 15),
+			deflate: Deflate::new(ZLIB_LEVEL),
 			palette: PaletteScratch::new(),
 			rgba_sheet: Vec::new(),
 			crop_sheet: Vec::new(),
@@ -212,35 +214,15 @@ unsafe fn format_dmi_metadata(g: &Globals, icon: &mut DmIcon, num_tiles: i32, ou
 /// Compresses `input` into `out` as a zlib stream using the reusable `deflate`
 /// compressor. Returns `false` only on unexpected zlib failure.
 fn compress_zlib(deflate: &mut Deflate, input: &[u8], out: &mut Vec<u8>) -> bool {
-	deflate.reset();
 	out.clear();
-	let bound = zlib_rs::compress_bound(input.len()).max(64);
-	out.resize(bound, 0);
-
-	let mut in_off = 0usize;
-	let mut out_off = 0usize;
-	loop {
-		match deflate.compress(&input[in_off..], &mut out[out_off..], DeflateFlush::Finish) {
-			Ok(Status::StreamEnd) => {
-				out.truncate(deflate.total_out() as usize);
-				return true;
-			}
-			Ok(Status::Ok | Status::BufError) => {
-				in_off = deflate.total_in() as usize;
-				out_off = deflate.total_out() as usize;
-				let new_len = out.len().saturating_mul(2).max(out_off + 256);
-				out.resize(new_len, 0);
-			}
-			Err(_) => return false,
-		}
-	}
+	deflate.compress_append(input, out)
 }
 
 fn push_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
 	out.extend_from_slice(&(data.len() as u32).to_be_bytes());
 	out.extend_from_slice(chunk_type);
 	out.extend_from_slice(data);
-	let crc = crc32::crc32(crc32::crc32(0, chunk_type), data);
+	let crc = zng::crc32(zng::crc32(0, chunk_type), data);
 	out.extend_from_slice(&crc.to_be_bytes());
 }
 
@@ -312,32 +294,11 @@ pub(super) fn encode_png_pixels(
 	if let Some(desc) = description {
 		scratch.ztxt_data.clear();
 		scratch.ztxt_data.extend_from_slice(b"Description\0\0");
-		let prefix_len = scratch.ztxt_data.len();
-		let bound = zlib_rs::compress_bound(desc.len()).max(64);
-		scratch.ztxt_data.resize(prefix_len + bound, 0);
-		scratch.deflate.reset();
-		let mut in_off = 0usize;
-		let mut out_off = prefix_len;
-		loop {
-			match scratch.deflate.compress(
-				&desc[in_off..],
-				&mut scratch.ztxt_data[out_off..],
-				DeflateFlush::Finish,
-			) {
-				Ok(Status::StreamEnd) => {
-					scratch
-						.ztxt_data
-						.truncate(prefix_len + scratch.deflate.total_out() as usize);
-					break;
-				}
-				Ok(Status::Ok | Status::BufError) => {
-					in_off = scratch.deflate.total_in() as usize;
-					out_off = prefix_len + scratch.deflate.total_out() as usize;
-					let new_len = scratch.ztxt_data.len().saturating_mul(2).max(out_off + 256);
-					scratch.ztxt_data.resize(new_len, 0);
-				}
-				Err(_) => return false,
-			}
+		if !scratch
+			.deflate
+			.compress_append(desc, &mut scratch.ztxt_data)
+		{
+			return false;
 		}
 		push_chunk(&mut scratch.png_out, b"zTXt", &scratch.ztxt_data);
 	}
@@ -684,16 +645,12 @@ pub(super) unsafe fn encode_dmicon_to_png(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use zlib_rs::{Inflate, InflateFlush};
+	use crate::zng::Inflate;
 
 	fn inflate_zlib(data: &[u8]) -> Vec<u8> {
-		let mut inf = Inflate::new(true, 15);
-		let mut out = vec![0u8; 64 * 1024];
-		let status = inf
-			.decompress(data, &mut out, InflateFlush::Finish)
-			.expect("valid zlib");
-		assert_eq!(status, Status::StreamEnd);
-		out.truncate(inf.total_out() as usize);
+		let mut inf = Inflate::new();
+		let mut out = Vec::new();
+		assert!(inf.decompress_vec(data, &mut out, 64 * 1024), "valid zlib");
 		out
 	}
 
@@ -707,7 +664,7 @@ mod tests {
 			let data = png[pos + 8..pos + 8 + len].to_vec();
 			let got_crc =
 				u32::from_be_bytes(png[pos + 8 + len..pos + 12 + len].try_into().unwrap());
-			let want_crc = crc32::crc32(crc32::crc32(0, &ty), &data);
+			let want_crc = zng::crc32(zng::crc32(0, &ty), &data);
 			assert_eq!(got_crc, want_crc, "bad CRC for chunk {:?}", ty);
 			chunks.push((ty, data));
 			pos += 12 + len;

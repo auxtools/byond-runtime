@@ -44,9 +44,9 @@ cargo test --workspace
 cargo +nightly fmt
 ```
 
-Linux needs a 32-bit C++ toolchain (`gcc-multilib g++-multilib` on Debian), because auxtools and
-byond-tracy compile C++. CI runs the unit tests and clippy on both platforms. These checks need
-things CI does not have:
+Linux needs a 32-bit C++ toolchain and CMake (`gcc-multilib g++-multilib cmake` on Debian),
+because auxtools and byond-tracy compile C++ and byond-speedups builds bundled `zlib-ng`. CI runs
+the unit tests and clippy on both platforms. These checks need things CI does not have:
 
 - `verify-recipes` (byond-catalog) needs BYOND's binaries for each build it checks.
 - The refscanner and speedups harnesses (`run_tests.*`) need a BYOND install.
@@ -55,6 +55,7 @@ things CI does not have:
 ## License
 
 MPL-2.0. `byond-speedups` also carries code ported or adapted from
-[dmfast](https://github.com/blue-tarpaulin/dmfast) under BSD-3-Clause. The notice is kept in the
-source files it applies to and in [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt), which is
-included with prebuilt releases.
+[dmfast](https://github.com/blue-tarpaulin/dmfast) under BSD-3-Clause, and prebuilt Linux binaries
+statically link [zlib-ng](https://github.com/zlib-ng/zlib-ng) under the zlib License. The notices
+are kept in the source files they apply to and in [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt),
+which is included with prebuilt releases.

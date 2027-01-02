@@ -572,6 +572,7 @@
 	var/icon_color = speedups_icon_color()
 	var/icon_extract = speedups_icon_extract()
 	var/icon_rsc = speedups_icon_rsc()
+	var/zlib_icon_read = speedups_zlib_and_icon_read()
 	var/text_ci = speedups_text_ci()
 	var/turf_slot_hash = speedups_turf_slot_hash()
 	var/appearance_hash = speedups_appearance_hash()
@@ -581,7 +582,7 @@
 	world.log << "SPEEDUPS_TEST_MODE: [mode]"
 	world.log << "SPEEDUPS_TEST_STATS: [stats]"
 	world.log << "SPEEDUPS_TEST_LOOKUPS: [count] strings, [misses] not found again"
-	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_color];[icon_extract];[icon_rsc];[text_ci];[turf_slot_hash];[appearance_hash];[scan_mem]"
+	world.log << "SPEEDUPS_TEST_DIGEST: [speedups_digest()];[views];[turf_vars];[proc_names];[icons];[pathfind];[sight_cache];[overlay_batch];[icon_blend];[icon_color];[icon_extract];[icon_rsc];[zlib_icon_read];[text_ci];[turf_slot_hash];[appearance_hash];[scan_mem]"
 
 	var/failures = 0
 	failures += speedups_expect(misses == 0, "[misses] of [count] strings were not found again")
@@ -686,6 +687,22 @@
 		failures += speedups_expect(speedups_stat(stats, "icon_rsc_cache_hits") > 0, "icon_rsc had 0 cache hits")
 		failures += speedups_expect(speedups_stat(stats, "icon_rsc_cache_misses") > 0, "icon_rsc had 0 cache misses")
 		failures += speedups_expect(speedups_stat(stats, "icon_rsc_mismatches") == 0, "icon_rsc disagreed with stock")
+		failures += speedups_expect(speedups_stat(stats, "icon_read_installed") == 1, "icon_read did not install")
+		failures += speedups_expect(speedups_stat(stats, "icon_read_hits") > 0, "icon_read had 0 hits")
+		failures += speedups_expect(speedups_stat(stats, "icon_read_palette_hits") > 0, "icon_read had 0 palette hits")
+		failures += speedups_expect(speedups_stat(stats, "icon_read_rgba_hits") > 0, "icon_read had 0 rgba hits")
+		failures += speedups_expect(speedups_stat(stats, "icon_read_mismatches") == 0, "icon_read disagreed with stock")
+		failures += speedups_expect(speedups_stat(stats, "zlib_installed") == 1, "zlib did not install")
+		failures += speedups_expect(speedups_stat(stats, "zlib_preinit_fallbacks") == 0, "zlib hit preinit fallbacks unexpectedly")
+		failures += speedups_expect(speedups_stat(stats, "zlib_mismatches") == 0, "zlib disagreed with stock")
+		if(mode == "check")
+			// Headless without connected clients only reaches libext.so's zlib
+			// through stock libpng in check mode (when icon_read/icon_rsc are
+			// on, PNG work goes directly through static zlib-ng).
+			failures += speedups_expect(speedups_stat(stats, "zlib_crc32") > 0, "zlib had 0 crc32 calls in check mode")
+			failures += speedups_expect(speedups_stat(stats, "zlib_deflate") > 0, "zlib had 0 deflate calls in check mode")
+			failures += speedups_expect(speedups_stat(stats, "zlib_inflate") > 0, "zlib had 0 inflate calls in check mode")
+			failures += speedups_expect(speedups_stat(stats, "zlib_checked") > 0, "zlib checked 0 calls in check mode")
 		failures += speedups_expect(speedups_stat(stats, "text_ci_installed") == 1, "text_ci did not install")
 		failures += speedups_expect(speedups_stat(stats, "text_ci_find_hits") > 0, "text_ci had 0 find hits")
 		failures += speedups_expect(speedups_stat(stats, "text_ci_find_fallbacks") > 0, "text_ci had 0 find fallbacks")
@@ -1798,3 +1815,73 @@
 	pad_datums.Cut()
 	pad_lists.Cut()
 	return "scan_mem [length(rows)] [jointext(rows, ";")]"
+
+// Exercises `BYOND_SPEEDUPS_ZLIB` (savefile gzip deflate/inflate/crc32) and
+// `BYOND_SPEEDUPS_ICON_READ` (PNG/DMI decoding of palette, semi-transparent
+// RGBA, multi-state DMI metadata with delays/dirs/frames/escaped state names,
+// and file-backed round-trips through `fcopy` + `new /icon(file(...))`).
+/proc/speedups_zlib_and_icon_read()
+	var/list/rows = list()
+
+	// 1. Savefile round-trip exercising streaming gzip deflateInit2_/deflate/
+	//    crc32 and inflateInit2_/inflate/crc32 across multi-KB payloads.
+	var/sav_path = "speedups_zlib_probe.sav"
+	fdel(sav_path)
+	var/list/payload = list()
+	for(var/i in 1 to 120)
+		payload["k_[i]"] = "zlib_stream_payload_[i]_[md5("[i]")]_repeat_repeat_repeat_[i * 7]"
+	var/icon/dmi = new('speedups.dmi')
+	for(var/s in 1 to 3)
+		for(var/d in list(SOUTH, NORTH, EAST, WEST))
+			for(var/f in 1 to 3)
+				var/icon/fr = new('speedups.dmi', "base")
+				fr.DrawBox(rgb((s * 73) % 256, (d * 29) % 256, (f * 61) % 256, s == 3 ? 140 : 255), s * 2, f * 3, 28, 28)
+				dmi.Insert(fr, "st_[s]\"esc\\x", d, f, delay = f * 1.5, moving = (s == 2))
+	var/savefile/S = new(sav_path)
+	S["payload"] << payload
+	S["num"] << 123456.25
+	S["icon"] << dmi
+	del(S)
+
+	var/savefile/R = new(sav_path)
+	var/list/restored_payload
+	var/restored_num
+	var/icon/restored_icon
+	R["payload"] >> restored_payload
+	R["num"] >> restored_num
+	R["icon"] >> restored_icon
+	del(R)
+	fdel(sav_path)
+
+	var/list/vals = list()
+	for(var/k in restored_payload)
+		vals += "[k]=[restored_payload[k]]"
+	rows += "sav=[length(restored_payload)]/[restored_num]/[md5(jointext(vals, ","))]"
+
+	// 2. Write multi-state palette and RGBA DMIs to disk and reload them from
+	//    disk files via `new /icon(file(...))` to bypass any in-memory cache.
+	var/dmi_path = "speedups_read_probe.dmi"
+	fdel(dmi_path)
+	fcopy(dmi.RscFile(), dmi_path)
+	var/icon/loaded = new(file(dmi_path))
+	var/list/states = icon_states(loaded)
+	rows += "dmi=[loaded.Width()]x[loaded.Height()]/[length(states)]/[jointext(states, ",")]"
+	for(var/st in states)
+		var/icon/slice = icon(loaded, st, EAST, 2)
+		rows += "px_[st]=[speedups_icon_pixels(slice)]"
+	rows += "sav_icon=[length(icon_states(restored_icon))]/[speedups_icon_pixels(icon(restored_icon, states[1], SOUTH, 1))]"
+	fdel(dmi_path)
+
+	// 3. Reload a semi-transparent RGBA PNG file (exercises direct RGBA
+	//    unfiltering in `icon_read`) and a 1-bit palette PNG file.
+	var/rgba_path = "speedups_rgba_probe.dmi"
+	fdel(rgba_path)
+	var/icon/rgba_ic = new('speedups.dmi', "base")
+	for(var/y in 1 to 32)
+		rgba_ic.DrawBox(rgb((y * 7) % 256, (y * 13) % 256, (y * 19) % 256, 32 + (y * 6) % 200), 1, y, 32, y)
+	fcopy(rgba_ic.RscFile(), rgba_path)
+	var/icon/rgba_loaded = new(file(rgba_path))
+	rows += "rgba=[rgba_loaded.Width()]x[rgba_loaded.Height()]/[speedups_icon_pixels(rgba_loaded)]"
+	fdel(rgba_path)
+
+	return "zlib_icon_read [length(rows)] [md5(jointext(rows, ";"))]"

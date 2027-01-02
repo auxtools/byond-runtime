@@ -3823,6 +3823,21 @@ pub const SPEEDUPS_CATALOG: &[Recipe] = &[
 		extract: Extract::Entry,
 	},
 	Recipe {
+		name: "read_png",
+		versions: SPEEDUPS_RANGE,
+		// `int cdecl (FILE *stream, ColRGBA **pixels_out, u32 *w_out, u32
+		// *h_out, DMIcon *icon_out)`. The sole libpng 1.2.18 reader in
+		// `libbyond.so`, called by `readIcon`, `readIconPixels`, `readPixels`,
+		// `getIconDirs`, `getIconPixelSize`, and `getIconFullPixelCount`.
+		anchor: Anchor::Signature(
+			SignatureTreatment::NoOffset,
+			"55 89 E5 57 56 53 81 EC 6C 04 00 00 8B 45 0C C7 85 C0 FC FF FF 00 00 00 00 85 C0 74 \
+			 09 8B 45 0C",
+		),
+		hops: &[],
+		extract: Extract::Entry,
+	},
+	Recipe {
 		name: "client_slot_init",
 		versions: SPEEDUPS_RANGE,
 		// `regparm(2) (Client *client@<eax>, u16 slot_id@<dx>) -> i32`.
